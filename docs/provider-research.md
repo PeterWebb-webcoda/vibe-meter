@@ -77,7 +77,7 @@ Plan / identity metadata comes from the `oauthAccount` block in
 ```jsonc
 {
   "oauthAccount": {
-    "emailAddress": "peter@webcoda.com.au",
+    "emailAddress": "user@example.com",
     "organizationName": "Webcoda",
     "organizationType": "claude_team",
     "userRateLimitTier": "default_claude_max_5x"   // -> friendly "Claude Max 5x"
