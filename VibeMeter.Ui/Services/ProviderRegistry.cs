@@ -32,10 +32,10 @@ public class ProviderRegistry
             new ClaudeProvider(),
             new CodexProvider(),
             new ZaiProvider(),
-            // Google AI Pro / Antigravity: per-model quota via Google's Cloud Code
-            // backend (cloudcode-pa.googleapis.com), authed with the OAuth refresh token
-            // the Gemini CLI / Antigravity store in ~/.gemini/oauth_creds.json. See
-            // docs/provider-research.md for the full API investigation.
+            // Google AI Pro / Antigravity: 5h + weekly quota windows via Google's Cloud
+            // Code backend (the daily-cloudcode-pa host Antigravity itself uses), authed
+            // with Antigravity's OAuth refresh token. See docs/provider-research.md for
+            // the full API investigation.
             new GoogleProvider(googleAccounts ?? EmptyGoogleAccountSource.Instance)
         };
     }

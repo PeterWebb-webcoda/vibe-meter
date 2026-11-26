@@ -20,7 +20,8 @@ internal sealed class GoogleQuotaSummary
 /// <summary>One model group (e.g. "Gemini Models") with its buckets.</summary>
 internal sealed record GoogleQuotaGroup(
     string DisplayName,
-    IReadOnlyList<GoogleQuotaBucket> Buckets)
+    IReadOnlyList<GoogleQuotaBucket> Buckets,
+    string? Description = null)
 {
     /// <summary>
     /// True when this group's buckets are quota <i>windows</i> (each carries a
@@ -76,6 +77,11 @@ internal static class GoogleResponseParser
                 ? dn.GetString() ?? "Models"
                 : "Models";
 
+            string? groupDescription = groupEl.TryGetProperty("description", out var gdesc) &&
+                                       gdesc.ValueKind == JsonValueKind.String
+                ? gdesc.GetString()
+                : null;
+
             var buckets = new List<GoogleQuotaBucket>();
             if (groupEl.TryGetProperty("buckets", out var bucketsEl) &&
                 bucketsEl.ValueKind == JsonValueKind.Array)
@@ -89,7 +95,7 @@ internal static class GoogleResponseParser
 
             if (buckets.Count > 0)
             {
-                groups.Add(new GoogleQuotaGroup(displayName, buckets));
+                groups.Add(new GoogleQuotaGroup(displayName, buckets, groupDescription));
             }
         }
 
@@ -115,9 +121,15 @@ internal static class GoogleResponseParser
             ? dn.GetString() ?? window
             : window;
 
-        // Absent remainingFraction means "no usage recorded" → full. Note this default is
-        // why a shape change once rendered every bucket as a reassuring 100%.
-        double fraction = 1.0;
+        // Absent remainingFraction means ZERO, not full. The response is proto3-derived
+        // JSON, which omits default-valued scalars: an untouched window is sent with an
+        // explicit "remainingFraction": 1 (and no resetTime) — observed 26/11/2026 on the
+        // "Claude and GPT models" buckets — so the only value that can go missing is 0,
+        // an exhausted window. fetchAvailableModels follows the same rule and was verified
+        // against a depleted account (see ParseAvailableModels). Defaulting to 1 here once
+        // rendered exhausted windows as a reassuring 100%. A limit that does not apply is
+        // flagged "disabled" instead, and is skipped by the gauge builder.
+        double fraction = 0.0;
         if (bucketEl.TryGetProperty("remainingFraction", out var rf) &&
             rf.ValueKind == JsonValueKind.Number &&
             rf.TryGetDouble(out var d))

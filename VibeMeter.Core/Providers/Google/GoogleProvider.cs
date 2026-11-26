@@ -116,7 +116,10 @@ public sealed class GoogleProvider : IUsageProvider
             return Error($"Google auth failed for {active.Email}: {ex.Message}");
         }
 
-        // 2. retrieveUserQuotaSummary carries the gauges.
+        // 2. retrieveUserQuotaSummary carries the gauges. GoogleApiClient asks the host
+        //    the Antigravity language server itself uses, because the production host
+        //    answers with a placeholder (see GoogleApiClient remarks). Step 4 refuses a
+        //    placeholder should one ever arrive anyway.
         GoogleQuotaSummary summary;
         try
         {
@@ -153,7 +156,25 @@ public sealed class GoogleProvider : IUsageProvider
             }
         }
 
-        // 4. Build gauges from whichever source is trustworthy for this account.
+        // 4. Refuse a placeholder rather than draw it. Every window "full" and resetting a
+        //    whole window from now is not a reading; showing it as 100% is exactly the
+        //    inaccuracy this guards against.
+        if (IsPlaceholderSummary(summary, DateTime.UtcNow))
+        {
+            return new ProviderUsage
+            {
+                ProviderId = Id,
+                DisplayName = DisplayName,
+                State = ProviderState.Ok,
+                PlanLabel = BuildPlanLabel(tierName, active),
+                Notice =
+                    "Google sent placeholder figures for this account (every limit full, " +
+                    "resetting a whole window from now), so they are not shown. Antigravity's " +
+                    "usage panel has the live limits.",
+            };
+        }
+
+        // 5. Build gauges from whichever source is trustworthy for this account.
         var gauges = summary.Groups.Any(g => g.IsWindowed)
             ? BuildGauges(summary)
             : await BuildGaugesFromModelsAsync(accessToken, projectId);
@@ -184,6 +205,42 @@ public sealed class GoogleProvider : IUsageProvider
                 ? null
                 : $"Partial — tier lookup failed: {tierError}",
         };
+    }
+
+    // How far a reset may sit from "now + window" and still count as recomputed on the
+    // fly. Wide enough for clock skew between this machine and Google; a real window that
+    // resets this close to a whole window away has only just started, and then its
+    // remaining fraction is below 1.
+    private static readonly TimeSpan RollingResetTolerance = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// True when a windowed bucket's reset is the "now + window" placeholder rather than
+    /// a real boundary: the bucket is full and its reset sits one whole window from
+    /// <paramref name="nowUtc"/>. A genuinely untouched window carries no reset at all.
+    /// </summary>
+    internal static bool IsRollingWindowReset(GoogleQuotaBucket bucket, DateTime nowUtc) =>
+        bucket.RemainingFraction >= 1 &&
+        bucket.ResetAtUtc is { } reset &&
+        NamedWindowSeconds(bucket.Window) is { } windowSeconds &&
+        (reset - nowUtc - TimeSpan.FromSeconds(windowSeconds)).Duration() <= RollingResetTolerance;
+
+    /// <summary>
+    /// True when the whole summary is Google's placeholder: it has windowed buckets, and
+    /// every one that applies reports full quota with a rolling reset. This is what the
+    /// production Cloud Code host sends (see <see cref="GoogleApiClient"/>), which VibeMeter
+    /// no longer asks; the check guards against the daily host doing the same. A real
+    /// reading always has either a fixed reset or no reset on an untouched window, so one
+    /// honest bucket is enough to make the summary a reading.
+    /// </summary>
+    internal static bool IsPlaceholderSummary(GoogleQuotaSummary summary, DateTime nowUtc)
+    {
+        var windows = summary.Groups
+            .Where(g => g.IsWindowed)
+            .SelectMany(g => g.Buckets)
+            .Where(b => !b.Disabled && !string.IsNullOrEmpty(b.Window))
+            .ToList();
+
+        return windows.Count > 0 && windows.All(b => IsRollingWindowReset(b, nowUtc));
     }
 
     /// <summary>
@@ -357,9 +414,15 @@ public sealed class GoogleProvider : IUsageProvider
         return gauges;
     }
 
-    /// <summary>One gauge per window ("Gemini 5h", "Gemini Weekly") for a windowed group.</summary>
-    internal static IEnumerable<UsageGauge> BuildWindowedGauges(GoogleQuotaGroup group)
+    /// <summary>
+    /// One gauge per window ("Gemini 5h", "Gemini Weekly") for a windowed group. A full
+    /// bucket's rolling "now + window" reset is dropped rather than shown, since it moves
+    /// on every refresh — see <see cref="IsRollingWindowReset"/>.
+    /// </summary>
+    internal static IEnumerable<UsageGauge> BuildWindowedGauges(
+        GoogleQuotaGroup group, DateTime? nowUtc = null)
     {
+        DateTime now = nowUtc ?? DateTime.UtcNow;
         string family = ShortGroupName(group.DisplayName);
 
         foreach (var bucket in OrderWindows(group.Buckets))
@@ -378,9 +441,13 @@ public sealed class GoogleProvider : IUsageProvider
                 Title: $"{family} {windowLabel}".Trim(),
                 Subtitle: null,
                 PercentRemaining: ToPercent(bucket.RemainingFraction),
-                ResetAt: bucket.ResetAtUtc?.ToLocalTime(),
+                ResetAt: IsRollingWindowReset(bucket, now) ? null : bucket.ResetAtUtc?.ToLocalTime(),
                 ResetWindowSeconds: NamedWindowSeconds(bucket.Window),
-                TooltipText: BuildTooltip($"{group.DisplayName} — {bucket.DisplayName}", bucket.Description));
+                // The group description carries the pool's semantics (e.g. "Argon quota
+                // is separate… Higher Argon quota … on Ultra plans"), so it leads.
+                TooltipText: BuildTooltip(
+                    group.Description is { Length: > 0 } gdesc ? $"{gdesc}\n\n{group.DisplayName} — {bucket.DisplayName}" : $"{group.DisplayName} — {bucket.DisplayName}",
+                    bucket.Description));
         }
     }
 
@@ -446,15 +513,21 @@ public sealed class GoogleProvider : IUsageProvider
     private static string? BuildTooltip(string header, string? description) =>
         string.IsNullOrWhiteSpace(description) ? header : $"{header}\n\n{description}";
 
-    /// <summary>Shortens "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude/GPT".</summary>
+    /// <summary>
+    /// Shortens a quota-group display name for gauge titles. "Gemini Models" and
+    /// "Claude and GPT models" get their stable short forms, but other Gemini-named
+    /// groups keep their full name — Google's model-scoped pools ("Gemini 4 Argon")
+    /// would otherwise collapse to "Gemini" and collide with the group-level gauge.
+    /// </summary>
     private static string ShortGroupName(string displayName) =>
         displayName switch
         {
-            var s when s.StartsWith("Gemini", StringComparison.OrdinalIgnoreCase) => "Gemini",
+            var s when s.StartsWith("Gemini Models", StringComparison.OrdinalIgnoreCase) => "Gemini",
             var s when s.Contains("Claude", StringComparison.OrdinalIgnoreCase) &&
                        s.Contains("GPT", StringComparison.OrdinalIgnoreCase) => "Claude/GPT",
             var s when s.Contains("Claude", StringComparison.OrdinalIgnoreCase) => "Claude",
             var s when s.Contains("GPT", StringComparison.OrdinalIgnoreCase) => "GPT",
+            var s when s.StartsWith("Gemini", StringComparison.OrdinalIgnoreCase) => s,
             _ => displayName.Split(' ').FirstOrDefault() ?? displayName,
         };
 

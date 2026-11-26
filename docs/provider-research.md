@@ -8,7 +8,7 @@ monitors. Conducted 29/06/2026. Status reflects the codebase at the time of writ
 | Codex (OpenAI) | ✅ Live gauges | `~/.codex/auth.json` → ChatGPT `wham/usage` API |
 | Claude | ✅ Live gauges | `~/.claude/usage_cache.json`, else `%APPDATA%\Claude\plan-usage-history.json` |
 | Z.ai GLM | ✅ Live gauges | `api.z.ai/api/monitor/usage/quota/limit` (via `ZAI_API_KEY`) |
-| Google AI Pro / Antigravity | ✅ Live gauges | `cloudcode-pa.googleapis.com` Cloud Code backend (via `~/.gemini/oauth_creds.json`) |
+| Google AI Pro / Antigravity | ✅ Live gauges | `daily-cloudcode-pa.googleapis.com` Cloud Code backend (via Antigravity's token in its `state.vscdb`) |
 
 ---
 
@@ -242,18 +242,61 @@ Cockpit VS Code extension (`jlcodes.antigravity-cockpit`) call. The mechanism wa
 confirmed by reverse-engineering the cockpit extension's bundled JS and verified
 end-to-end against a live account.
 
+### Which host: `daily-cloudcode-pa`, not `cloudcode-pa` (26/11/2026)
+The Cloud Code service answers on more than one host, and they do **not** agree. The
+Antigravity language server (`~/.gemini/bin/agy.exe`, which serves the IDE's usage panel)
+reads from `https://daily-cloudcode-pa.googleapis.com`; its binary also names the prod
+host and two sandbox hosts.
+
+Same Google AI Pro account, same access token, seconds apart:
+
+| Host | `retrieveUserQuotaSummary` |
+|------|----------------------------|
+| `daily-cloudcode-pa.googleapis.com` | Gemini weekly 0.89 / 5h 0.56 with fixed resets; untouched Claude/GPT windows `1` with **no** `resetTime` — matches Antigravity's usage panel |
+| `cloudcode-pa.googleapis.com` (prod) | every bucket `1`, every `resetTime` = now + window, recomputed per call — a placeholder |
+
+`fetchAvailableModels` splits the same way; `loadCodeAssist` agrees on both. VibeMeter
+therefore asks daily for all three, and does **not** fall back to prod: for the calls that
+carry figures prod can only return the placeholder, so a fallback would turn a daily outage
+into a convincing empty reading and hide the outage. A daily failure surfaces as the card's
+error (and is logged) instead. An account error — e.g. 403 `SUBSCRIPTION_REQUIRED` for an
+"Antigravity Starter Quota" account — is identical on both hosts. Should a placeholder ever
+arrive from daily too, `GoogleProvider.IsPlaceholderSummary` recognises it — every
+applicable window full with a reset one whole window from now — and the card shows a notice
+rather than four full rings.
+
+Two parsing rules follow from the same responses. The JSON is proto3-derived, so a
+default-valued scalar is omitted: an untouched window is sent with an explicit
+`"remainingFraction": 1`, which means an **absent** fraction is `0` (exhausted), as it is in
+`fetchAvailableModels`. And a full window's reset is meaningful only when it is fixed; a
+"now + window" reset is dropped rather than shown.
+
+An earlier attempt read the summary through the language server's local loopback RPC
+(`~/.gemini/antigravity/daemon/hub_<port>.json`, CSRF header). It returned the same
+figures, because the hub is a client of the daily host, but only for the IDE's signed-in
+account, only while the IDE runs, and it broke the first time `agy` updated itself in place
+(the live process's image becomes `agy.exe.old.<hash>`, which the liveness check rejected).
+Calling the daily host directly has none of those limits.
+
 ### The API — Google Cloud Code backend
-Antigravity and the cockpit both read quota from `cloudcode-pa.googleapis.com`, Google's
-internal Cloud Code service, using the user's own Google OAuth credentials:
+Antigravity and the cockpit both read quota from Google's internal Cloud Code service
+(see the host note above), using the user's own Google OAuth credentials:
 
 ```
-POST https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist
-POST https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels
+POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary
+POST https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist
+POST https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels
 Authorization: Bearer <OAuth2 access token>
 Content-Type: application/json        # responses are gzip-compressed
 ```
 
-`fetchAvailableModels` is the one that carries the gauges. Each model in the response has:
+`retrieveUserQuotaSummary` carries the gauges on subscription tiers: one group per model
+family ("Gemini Models", "Claude and GPT models", and model-scoped pools such as
+"Gemini 4 Argon"), each with `5h` and/or `weekly` buckets (`remainingFraction`,
+`resetTime`, `disabled`). VibeMeter draws one gauge per family × window.
+
+`fetchAvailableModels` is the fallback for a summary with no windows (the per-model
+starter-quota shape). Each model in the response has:
 
 ```jsonc
 {
@@ -266,10 +309,9 @@ Content-Type: application/json        # responses are gzip-compressed
 }
 ```
 
-Models are grouped into quota pools by the top-level `tieredModelIds` map
-(`flashLite` / `flash` / `pro` → list of model ids). VibeMeter aggregates each pool into
-one gauge = average `remainingFraction` across the pool's members, with the pool's
-earliest `resetTime` — matching the cockpit's "grouping" view. `loadCodeAssist` returns
+VibeMeter groups those models into families by model key (Gemini Pro, Gemini Flash,
+Claude, GPT) and shows each family's lowest-remaining model, with that model's reset (a
+rolling "now + 7 days" reset is dropped). `loadCodeAssist` returns
 the subscription tier (`currentTier.name` for free users, e.g. "Antigravity";
 `paidTier.name` / `paidTier.availableAICredits` for paid), used for the plan label and
 cached for 10 minutes.
@@ -303,9 +345,11 @@ Chrome's app-bound cookie encryption is no longer relevant.
 
 ### Implementation
 `Providers/Google/`: `GoogleProvider` + `GoogleAuth` + `GoogleApiClient` + `GoogleModels`.
-`GoogleAuth` reads the refresh token from `oauth_creds.json` and handles token
-exchange/caching. `GoogleApiClient` POSTs the two `/v1internal:` methods with gzip
-handling. `GoogleProvider` builds per-pool gauges, derives the plan label from the tier
+`GoogleAuth` reads Antigravity's refresh token from its `state.vscdb` (the Gemini CLI's
+`oauth_creds.json` token lacks the `cclog` scope this backend requires) and handles token
+exchange/caching. `GoogleApiClient` POSTs the three `/v1internal:` methods to the daily host
+with gzip handling. `GoogleProvider` builds windowed gauges (or per-family gauges for the
+per-model shape), refuses a placeholder summary, derives the plan label from the tier
 name + account email, and falls back to `NotConfigured` (no token) or `Error` (API/auth
 failure) without throwing — `loadCodeAssist` failure is non-fatal (partial `Ok`).
 
