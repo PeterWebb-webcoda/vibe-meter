@@ -59,6 +59,9 @@ public sealed partial class ProviderViewModel : ObservableObject
     [ObservableProperty] private int _weeklyPercent;
     [ObservableProperty] private string _weeklyReset = "";
     [ObservableProperty] private string? _weeklyTooltip;
+    [ObservableProperty] private string _compactSecondaryLabel = "Wk";
+
+    public bool ShowCompactFiveHourGauge => Id != "grok";
 
     public ObservableCollection<UsageGaugeData> Gauges { get; } = new();
 
@@ -240,8 +243,21 @@ public sealed partial class ProviderViewModel : ObservableObject
                 weekly ??= g;
         }
 
-        fiveH ??= gauges.Count > 0 ? gauges[0] : null;
-        weekly ??= gauges.Count > 1 ? gauges[1] : null;
+        if (ShowCompactFiveHourGauge)
+        {
+            fiveH ??= gauges.Count > 0 ? gauges[0] : null;
+            weekly ??= gauges.Count > 1 ? gauges[1] : null;
+        }
+        else
+        {
+            weekly = gauges.FirstOrDefault();
+            CompactSecondaryLabel = weekly?.Title switch
+            {
+                "Weekly" => "Wk",
+                "Monthly" => "Mo",
+                _ => "Plan"
+            };
+        }
 
         FiveHourPercent = fiveH?.PercentRemaining ?? 0;
         FiveHourReset = FormatShortCountdown(fiveH?.ResetAt);

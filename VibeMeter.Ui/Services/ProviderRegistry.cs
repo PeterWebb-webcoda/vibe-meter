@@ -5,6 +5,7 @@ using VibeMeter.Core;
 using VibeMeter.Providers.Claude;
 using VibeMeter.Providers.Codex;
 using VibeMeter.Providers.Google;
+using VibeMeter.Providers.Grok;
 using VibeMeter.Providers.Zai;
 
 namespace VibeMeter.Ui.Services;
@@ -36,7 +37,8 @@ public class ProviderRegistry
             // Code backend (the daily-cloudcode-pa host Antigravity itself uses), authed
             // with Antigravity's OAuth refresh token. See docs/provider-research.md for
             // the full API investigation.
-            new GoogleProvider(googleAccounts ?? EmptyGoogleAccountSource.Instance)
+            new GoogleProvider(googleAccounts ?? EmptyGoogleAccountSource.Instance),
+            new GrokProvider()
         };
     }
 
