@@ -105,7 +105,8 @@
                     <!-- Two gauge sections side by side -->
                     <StackPanel Orientation="Horizontal">
                         <!-- 5h section -->
-                        <StackPanel Width="64" Margin="0,0,6,0" ToolTip="{Binding FiveHourTooltip}">
+                        <StackPanel Width="64" Margin="0,0,6,0" ToolTip="{Binding FiveHourTooltip}"
+                                    Visibility="{Binding ShowCompactFiveHourGauge, Converter={StaticResource BoolToVis}}">
                             <DockPanel>
                                 <TextBlock Text="5h" FontSize="9" Foreground="#80FFFFFF"
                                            DockPanel.Dock="Left" VerticalAlignment="Center"/>
@@ -124,7 +125,7 @@
                         <!-- Weekly section -->
                         <StackPanel Width="64" ToolTip="{Binding WeeklyTooltip}">
                             <DockPanel>
-                                <TextBlock Text="Wk" FontSize="9" Foreground="#80FFFFFF"
+                                <TextBlock Text="{Binding CompactSecondaryLabel}" FontSize="9" Foreground="#80FFFFFF"
                                            DockPanel.Dock="Left" VerticalAlignment="Center"/>
                                 <TextBlock Text="{Binding WeeklyReset}" FontSize="8"
                                            Foreground="#60FFFFFF" HorizontalAlignment="Right"
@@ -160,7 +161,7 @@
                 </Style>
             </Border.Style>
 
-            <DockPanel Margin="16">
+            <DockPanel Margin="14">
 
                 <!-- Footer (version) — docked bottom so it sits under the provider list -->
                 <TextBlock DockPanel.Dock="Bottom" Text="{Binding VersionText}"
@@ -168,14 +169,11 @@
                            HorizontalAlignment="Center" Margin="0,8,0,0" Opacity="0.6"/>
 
                 <!-- Header -->
-                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                     <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
                         <TextBlock Text="Vibe Meter"
                                    FontSize="20" FontWeight="SemiBold"
                                    Foreground="{StaticResource PrimaryText}"/>
-                        <TextBlock Text="AI usage across Codex, Claude, Z.ai &amp; Google"
-                                   FontSize="11"
-                                   Foreground="{StaticResource SecondaryText}"/>
                     </StackPanel>
 
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
@@ -230,18 +228,31 @@
                 </DockPanel>
 
                 <!-- Provider cards -->
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Focusable="False" FocusVisualStyle="{x:Null}">
                     <ItemsControl ItemsSource="{Binding Providers}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <local:ProviderCardPanel/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:ProviderViewModel}">
-                                <StackPanel>
+                                <StackPanel Margin="0,0,8,0">
                                     <Border CornerRadius="12" Background="#18FFFFFF"
-                                            Padding="14" Margin="0,0,0,12">
+                                            Padding="12" Margin="0,0,0,8">
 
                                         <StackPanel>
                                             <!-- Card header -->
-                                            <DockPanel Margin="0,0,0,10">
-                                                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <!-- The provider name always gets its full width (column 0); the
+                                                 badges share what is left, and a long plan label is
+                                                 ellipsised rather than drawn over the name. -->
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                                                     <Ellipse Width="10" Height="10"
                                                              Fill="{Binding Accent, Converter={StaticResource RgbToBrush}}" Margin="0,0,8,0"/>
                                                     <TextBlock Text="{Binding DisplayName}"
@@ -249,9 +260,18 @@
                                                                Foreground="{StaticResource PrimaryText}"/>
                                                 </StackPanel>
 
-                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                                                    <!-- Plan badge -->
-                                                    <Border Background="#20FFFFFF" CornerRadius="10" Padding="8,2" Margin="0,0,8,0">
+                                                <Grid Grid.Column="1" Margin="8,0,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <!-- Plan badge: the star column, so it is the one that shrinks -->
+                                                    <Border Grid.Column="0" Background="#20FFFFFF" CornerRadius="10" Padding="8,2"
+                                                            Margin="0,0,8,0" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                            ToolTip="{Binding PlanLabel}">
                                                         <Border.Style>
                                                             <Style TargetType="Border">
                                                                 <Setter Property="Visibility" Value="Visible"/>
@@ -266,11 +286,13 @@
                                                             </Style>
                                                         </Border.Style>
                                                         <TextBlock Text="{Binding PlanLabel}" FontSize="10"
+                                                                   TextTrimming="CharacterEllipsis"
                                                                    Foreground="{StaticResource PrimaryText}"/>
                                                     </Border>
 
                                                     <!-- Available-credits badge -->
-                                                    <Border Background="#3040C873" CornerRadius="10" Padding="8,2"
+                                                    <Border Grid.Column="1" Background="#3040C873" CornerRadius="10" Padding="8,2"
+                                                            VerticalAlignment="Center"
                                                             Visibility="{Binding ShowResetBank, Converter={StaticResource BoolToVis}}"
                                                             ToolTip="{Binding ResetCreditsTooltip}"
                                                             Cursor="Hand">
@@ -282,7 +304,7 @@
                                                     </Border>
 
                                                     <!-- Account carousel (Google multi-account): ‹ 1/2 › -->
-                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0"
                                                                 Visibility="{Binding ShowAccountSwitcher, Converter={StaticResource BoolToVis}}">
                                                         <StackPanel.Resources>
                                                             <Style x:Key="CarouselArrow" TargetType="Button">
@@ -328,7 +350,8 @@
                                                     </StackPanel>
 
                                                     <!-- Details button -->
-                                                    <ToggleButton Background="Transparent" BorderBrush="#38FFFFFF" BorderThickness="1"
+                                                    <ToggleButton Grid.Column="3" VerticalAlignment="Center"
+                                                            Background="Transparent" BorderBrush="#38FFFFFF" BorderThickness="1"
                                                             Foreground="{StaticResource PrimaryText}" Padding="8,2" Margin="8,0,0,0"
                                                             Visibility="{Binding ShowDetailsButton, Converter={StaticResource BoolToVis}}"
                                                             IsChecked="{Binding IsCostDetailsExpanded}" Cursor="Hand">
@@ -351,8 +374,8 @@
                                                             </ControlTemplate>
                                                         </ToggleButton.Template>
                                                     </ToggleButton>
-                                                </StackPanel>
-                                            </DockPanel>
+                                                </Grid>
+                                            </Grid>
 
                                             <!-- Gauges -->
                                             <ItemsControl ItemsSource="{Binding Gauges}"
@@ -477,7 +500,7 @@
                                             <DataTemplate DataType="{x:Type vm:RemoteAccountViewModel}">
                                                 <Border CornerRadius="12" Background="#0CFFFFFF"
                                                         BorderBrush="#30FFFFFF" BorderThickness="1"
-                                                        Padding="14" Margin="0,0,0,12"
+                                                        Padding="12" Margin="0,0,0,8"
                                                         Opacity="{Binding CardOpacity}">
                                                     <StackPanel>
                                                         <!-- Card header -->

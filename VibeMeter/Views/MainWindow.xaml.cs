@@ -10,8 +10,9 @@ namespace VibeMeter.Views;
 
 public partial class MainWindow : Window
 {
-    private const double FullWidth = 420;
-    private const double FullHeight = 780;
+    private const double FullWidth = 760;
+    private const double FullHeight = 580;
+    private const double WorkAreaInset = 18;
 
     private readonly MainViewModel _viewModel;
 
@@ -37,6 +38,23 @@ public partial class MainWindow : Window
         SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.Invoke(ClampToWorkArea);
     }
 
+    /// <summary>
+    /// While the height is following the cards, keeps the bottom edge where it was: the
+    /// window sits in the bottom-right corner, so growing downwards would push it under
+    /// the taskbar. A size the user dragged is left alone.
+    /// </summary>
+    protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+    {
+        base.OnRenderSizeChanged(sizeInfo);
+
+        if (!IsLoaded || CompactMode || SizeToContent != SizeToContent.Height || !sizeInfo.HeightChanged)
+            return;
+
+        var workArea = SystemParameters.WorkArea;
+        var top = Top - (sizeInfo.NewSize.Height - sizeInfo.PreviousSize.Height);
+        Top = Math.Max(workArea.Top, Math.Min(top, workArea.Bottom - sizeInfo.NewSize.Height));
+    }
+
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MainViewModel.CompactMode))
@@ -51,6 +69,7 @@ public partial class MainWindow : Window
         ClearValue(HeightProperty);
         ClearValue(MinWidthProperty);
         ClearValue(MinHeightProperty);
+        ClearValue(MaxHeightProperty);
 
         if (compact)
         {
@@ -59,12 +78,18 @@ public partial class MainWindow : Window
         }
         else
         {
-            SizeToContent = SizeToContent.Manual;
-            MinWidth = 220;
+            // The height follows the cards: how many rows there are depends on which
+            // providers are on and whether another machine's account sits under one, so a
+            // fixed height is either mostly empty or scrolls. It is capped at the work
+            // area, past which the card list scrolls. Dragging the resize grip switches
+            // WPF back to a manual size, which then sticks until the mode is toggled.
+            MinWidth = 340;
             MinHeight = 360;
             ResizeMode = ResizeMode.CanResizeWithGrip;
-            Width = FullWidth;
-            Height = FullHeight;
+            var workArea = SystemParameters.WorkArea;
+            Width = Math.Clamp(workArea.Width - WorkAreaInset * 2, MinWidth, FullWidth);
+            MaxHeight = Math.Max(MinHeight, workArea.Height - WorkAreaInset * 2);
+            SizeToContent = SizeToContent.Height;
         }
 
         if (IsLoaded)
@@ -86,8 +111,8 @@ public partial class MainWindow : Window
         // designed dimensions so the window doesn't land at the very corner.
         double w = ActualWidth > 0 ? ActualWidth : (CompactMode ? 220 : FullWidth);
         double h = ActualHeight > 0 ? ActualHeight : (CompactMode ? 360 : FullHeight);
-        Left = workArea.Right - w - 18;
-        Top = workArea.Bottom - h - 18;
+        Left = workArea.Right - w - WorkAreaInset;
+        Top = workArea.Bottom - h - WorkAreaInset;
     }
 
     /// <summary>
