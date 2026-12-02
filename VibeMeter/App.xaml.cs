@@ -37,8 +37,10 @@ public partial class App : Application
 
         // The Google provider is given THIS host's account source, so the
         // reading it publishes is built from the same settings file the card
-        // shows. See SettingsGoogleAccountSource.
-        _registry = new ProviderRegistry(new SettingsGoogleAccountSource(_settingsService));
+        // shows (see SettingsGoogleAccountSource), and there is one Claude
+        // provider per configured Claude Code folder (SettingsData.ClaudeAccounts),
+        // or the single default-folder one when none is configured.
+        _registry = ProviderRegistry.FromSettings(_settingsService);
 
         // ViewModels
         _mainViewModel = new MainViewModel(_registry, _settingsService);
@@ -145,7 +147,11 @@ public partial class App : Application
         _publishHost?.Dispose();
         // This window draws other machines' accounts beside its own (read back from the
         // API after each publish), so it asks the host to fetch them.
-        _publishHost = TrayPublishing.TryStart(_settingsService.Load(), ShowSignInPrompt, readRemoteAccounts: true);
+        _publishHost = TrayPublishing.TryStart(
+            _settingsService.Load(),
+            ShowSignInPrompt,
+            readRemoteAccounts: true,
+            runningClaudeAccounts: _mainViewModel.RunningClaudeAccounts);
         _mainViewModel.UsePublishHost(_publishHost);
     }
 

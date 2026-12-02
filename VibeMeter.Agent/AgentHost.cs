@@ -56,7 +56,7 @@ public sealed class AgentHost
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         AgentLog.Info($"Agent starting - publishing to {_config.ApiBaseUrl} every {(int)_config.Interval.TotalSeconds}s.");
-        AgentLog.Info($"Providers: {string.Join(", ", _providers.Select(p => p.Id))}. Offline queue: {_config.QueueDirectory} (capacity {_queue.Capacity}).");
+        AgentLog.Info($"Providers: {DescribeProviders(_providers)}. Offline queue: {_config.QueueDirectory} (capacity {_queue.Capacity}).");
 
         using var timer = new PeriodicTimer(_config.Interval);
         try
@@ -107,6 +107,14 @@ public sealed class AgentHost
 
         return await _cycle.PublishAsync(collected, cancellationToken);
     }
+
+    /// <summary>
+    /// The startup line's provider list: each id, with its account label when the instance
+    /// carries one — <c>claude (webcoda), claude (personal), codex, zai, google</c> — so two
+    /// Claude folders do not read as the same provider listed twice.
+    /// </summary>
+    internal static string DescribeProviders(IReadOnlyList<IUsageProvider> providers) =>
+        string.Join(", ", providers.Select(provider => ProviderNames.Short(provider.Id, provider.AccountLabel)));
 
     /// <summary>
     /// Sends queued snapshots oldest-first; see

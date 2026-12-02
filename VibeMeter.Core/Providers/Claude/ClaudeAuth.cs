@@ -28,37 +28,45 @@ namespace VibeMeter.Providers.Claude;
 /// </remarks>
 public sealed class ClaudeAuth
 {
-    private static readonly string HomePath =
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    /// <summary>Reads the default folder (<see cref="ClaudeConfigFolder.Default"/>), as always.</summary>
+    public ClaudeAuth() : this(ClaudeConfigFolder.Default()) { }
 
-    /// <summary>Plan/identity metadata, written by the Claude Code CLI at sign-in.</summary>
-    public static string SettingsFilePath
+    /// <summary>Reads one named Claude config folder.</summary>
+    public ClaudeAuth(ClaudeConfigFolder folder)
     {
-        get
-        {
-            var configDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-            return string.IsNullOrWhiteSpace(configDir)
-                ? Path.Combine(HomePath, ".claude.json")
-                : Path.Combine(configDir.Trim(), ".claude.json");
-        }
+        Folder = folder ?? throw new ArgumentNullException(nameof(folder));
     }
 
-    /// <summary>
-    /// The CLI's OAuth credential. Shares <c>CLAUDE_CONFIG_DIR</c> handling with the usage
-    /// cache it sits beside, so relocating that tree moves both together.
-    /// </summary>
-    public static string CredentialsFilePath => ClaudeUsageSources.ConfigFile(".credentials.json");
+    /// <summary>The folder this sign-in lives in; every path below comes from it.</summary>
+    public ClaudeConfigFolder Folder { get; }
 
     /// <summary>
-    /// True when any Claude surface has left usable state on this PC. Deliberately broader
-    /// than "the CLI signed in": a user who only runs the desktop app never gets a
-    /// <c>.claude.json</c>, but their usage history is still perfectly readable — and a
-    /// freshly signed-in machine has a credential before it has written any usage file.
+    /// The DEFAULT folder's OAuth credential path (<c>CLAUDE_CONFIG_DIR</c>, else
+    /// <c>~/.claude</c>). Kept for callers that predate folder lists; an instance reads
+    /// <see cref="ClaudeConfigFolder.CredentialsFilePath"/> of its own <see cref="Folder"/>.
     /// </summary>
+    public static string CredentialsFilePath => ClaudeConfigFolder.Default().CredentialsFilePath;
+
+    /// <summary>
+    /// True when this folder's sign-in has left usable state on this PC: its
+    /// <c>.claude.json</c>, its credential or its usage cache — and, for the default folder
+    /// only, the desktop app's history.
+    /// </summary>
+    /// <remarks>
+    /// The default folder is deliberately broader than "the CLI signed in": a user who only
+    /// runs the desktop app never gets a <c>.claude.json</c>, but their usage history is still
+    /// perfectly readable. A named folder must NOT count the desktop history: it is
+    /// machine-wide and records whichever account the desktop app uses, so counting it would
+    /// make an empty <c>~/.claude_personal</c> look configured and then show — and publish
+    /// under the personal label — the work account's figures. A named folder that does match
+    /// the desktop app's organisation still gets the history through its <c>.claude.json</c>,
+    /// which makes it configured here anyway.
+    /// </remarks>
     public bool IsConfigured =>
-        File.Exists(SettingsFilePath)
-        || File.Exists(CredentialsFilePath)
-        || ClaudeUsageSources.AnyExists();
+        File.Exists(Folder.SettingsFilePath)
+        || File.Exists(Folder.CredentialsFilePath)
+        || File.Exists(Folder.CliCachePath)
+        || (!Folder.DesktopHistoryRequiresOrgMatch && File.Exists(Folder.DesktopHistoryPath));
 
     /// <summary>
     /// Reads the signed-in account / plan metadata, or null when not signed in or
@@ -66,11 +74,12 @@ public sealed class ClaudeAuth
     /// </summary>
     public async Task<ClaudeOAuthAccount?> GetAccountAsync()
     {
-        if (!File.Exists(SettingsFilePath)) return null;
+        var path = Folder.SettingsFilePath;
+        if (!File.Exists(path)) return null;
 
         try
         {
-            await using var stream = File.OpenRead(SettingsFilePath);
+            await using var stream = File.OpenRead(path);
             var settings = await JsonSerializer.DeserializeAsync<ClaudeSettingsFile>(stream);
             return settings?.OauthAccount;
         }
@@ -88,7 +97,7 @@ public sealed class ClaudeAuth
     /// Never throws: a machine with no Claude Code sign-in is an ordinary, supported state,
     /// and it must cost nothing more than the loss of the live source.
     /// </remarks>
-    public Task<ClaudeCredential?> GetCredentialAsync() => ReadCredentialAsync(CredentialsFilePath);
+    public Task<ClaudeCredential?> GetCredentialAsync() => ReadCredentialAsync(Folder.CredentialsFilePath);
 
     /// <summary>
     /// Reads a named credential file rather than this machine's. Internal so tests can

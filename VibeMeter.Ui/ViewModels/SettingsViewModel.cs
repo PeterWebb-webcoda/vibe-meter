@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using VibeMeter.Providers.Claude;
 using VibeMeter.Ui.Models;
 using VibeMeter.Ui.Services;
 
@@ -11,6 +13,9 @@ namespace VibeMeter.Ui.ViewModels;
 
 public partial class SettingsViewModel : ObservableObject
 {
+    /// <summary>The folder text as loaded into the editor, to tell whether the user changed it.</summary>
+    private string? _loadedClaudeAccountsText;
+
     private readonly MainViewModel _mainViewModel;
     private readonly SettingsService _settingsService;
     private readonly Action? _onSaved;
@@ -39,6 +44,26 @@ public partial class SettingsViewModel : ObservableObject
     /// a background thread where nobody would look for it.
     /// </summary>
     [ObservableProperty] private string _publishStatusText = "";
+
+    // --- Claude Code folders (several Claude sign-ins on one machine) ---
+
+    /// <summary>
+    /// The Claude Code folders to read, as edited: one <c>folder=label</c> per line (commas
+    /// and semicolons also separate entries), e.g. <c>~/.claude=webcoda</c> and
+    /// <c>~/.claude_personal=personal</c>. Empty reads just the default folder.
+    /// </summary>
+    /// <remarks>
+    /// Loaded with <see cref="ClaudeAccountList.Format"/> and parsed on
+    /// <see cref="Save"/> with <see cref="ClaudeAccountList.Parse"/> — the same text form
+    /// the agent's <c>VIBEMETER_CLAUDE_ACCOUNTS</c> uses, so one line works in both.
+    /// </remarks>
+    [ObservableProperty] private string _claudeAccountsText = "";
+
+    /// <summary>
+    /// What the folder list will do: entries that will be skipped and why, and whether a
+    /// restart is needed. Updated as the text is typed, because the window closes on save.
+    /// </summary>
+    [ObservableProperty] private string _claudeAccountsStatusText = "";
 
     public ObservableCollection<ProviderToggle> ProviderToggles { get; } = new();
 
@@ -88,12 +113,21 @@ public partial class SettingsViewModel : ObservableObject
         PublishAccountLabel = settings.PublishAccountLabel;
         UpdatePublishStatusText();
 
+        // Entries settings.json holds but cannot use are not shown (the startup log has
+        // named them); saving from this window therefore drops them.
+        ClaudeAccountsText = ClaudeAccountList.Format(settings.ResolveClaudeAccounts(out _));
+        _loadedClaudeAccountsText = ClaudeAccountsText;
+        UpdateClaudeAccountsStatusText();
+
+        // One toggle per CARD, keyed and named as the card is: two Claude folders get two
+        // toggles ("Claude Code · Webcoda", "Claude Code · Personal"), and the first keeps
+        // the key "claude" so an existing user's toggle carries over.
         ProviderToggles.Clear();
         foreach (var card in _mainViewModel.Providers)
         {
-            ProviderToggles.Add(new ProviderToggle(card.Id, card.DisplayName)
+            ProviderToggles.Add(new ProviderToggle(card.Key, card.Title)
             {
-                IsEnabled = settings.IsProviderEnabled(card.Id)
+                IsEnabled = settings.IsProviderEnabled(card.Key)
             });
         }
 
@@ -161,14 +195,34 @@ public partial class SettingsViewModel : ObservableObject
         settings.PublishScope = PublishScope?.Trim() ?? "";
         settings.PublishAccountLabel = PublishAccountLabel?.Trim() ?? "";
 
+        // The ONLY writer of ClaudeAccounts, and only when the editor text was changed: the
+        // text form cannot carry a folder whose path holds ',' or ';', so re-parsing an
+        // untouched editor would rewrite (or mis-split) such an entry hand-edited into
+        // settings.json on every unrelated save. Entries that do not parse are skipped, never
+        // fatal; the status text has already said which and why.
+        if (!string.Equals(ClaudeAccountsText ?? "", _loadedClaudeAccountsText ?? "", StringComparison.Ordinal))
+        {
+            var (claudeAccounts, _) = ClaudeAccountList.Parse(ClaudeAccountsText);
+            settings.ClaudeAccounts = claudeAccounts
+                .Select(account => new ClaudeAccountSetting { ConfigDir = account.ConfigDir, Label = account.Label })
+                .ToList();
+            _loadedClaudeAccountsText = ClaudeAccountsText;
+        }
+
         foreach (var toggle in ProviderToggles)
         {
             settings.ProviderEnabled[toggle.Id] = toggle.IsEnabled;
         }
 
         _settingsService.Save(settings);
+
+        // The main view model read its own snapshot before the toggles above were written;
+        // hand it the saved file so a card switched off here stops refreshing and is stated
+        // as disabled on the very next publish, not after a restart.
+        _mainViewModel.ReloadSettings();
         UpdateStartupShortcut();
         UpdatePublishStatusText();
+        UpdateClaudeAccountsStatusText();
 
         // Rebuilds publishing against what was just written.
         _onSaved?.Invoke();
@@ -201,6 +255,36 @@ public partial class SettingsViewModel : ObservableObject
             PublishStatusText += " The account label is ignored: use lowercase letters, digits and hyphens, starting with a letter (at most 32).";
         }
     }
+
+    partial void OnClaudeAccountsTextChanged(string value) => UpdateClaudeAccountsStatusText();
+
+    /// <summary>
+    /// Says which folder entries will be skipped and whether the list differs from the one
+    /// the running cards were built from — cards are built once at startup, so a different
+    /// list takes effect only after a restart.
+    /// </summary>
+    private void UpdateClaudeAccountsStatusText()
+    {
+        var (accounts, warnings) = ClaudeAccountList.Parse(ClaudeAccountsText);
+        var parts = new List<string>(warnings);
+
+        if (!SameAccounts(accounts, _mainViewModel.RunningClaudeAccounts))
+        {
+            parts.Add(accounts.Count == 0
+                ? "Restart Vibe Meter after saving to go back to reading just the default Claude folder."
+                : $"Restart Vibe Meter after saving to read {Describe(accounts.Count)}.");
+        }
+
+        ClaudeAccountsStatusText = string.Join(" ", parts);
+
+        static string Describe(int count) => count == 1 ? "this folder" : $"these {count} folders";
+    }
+
+    private static bool SameAccounts(IReadOnlyList<ClaudeAccountSpec> a, IReadOnlyList<ClaudeAccountSpec> b) =>
+        a.Count == b.Count
+        && a.Zip(b).All(pair =>
+            ClaudeConfigFolder.PathComparer.Equals(pair.First.ConfigDir, pair.Second.ConfigDir)
+            && string.Equals(pair.First.Label, pair.Second.Label, StringComparison.Ordinal));
 
     [RelayCommand]
     public async System.Threading.Tasks.Task RefreshAsync()
@@ -274,7 +358,14 @@ public partial class SettingsViewModel : ObservableObject
 
 public partial class ProviderToggle : ObservableObject
 {
+    /// <summary>
+    /// The card's instance key (<see cref="ProviderViewModel.Key"/>), which is what
+    /// <see cref="SettingsData.ProviderEnabled"/> is keyed by — the provider id for every
+    /// single-instance provider, <c>claude@&lt;label&gt;</c> for a further Claude folder.
+    /// </summary>
     public string Id { get; }
+
+    /// <summary>The card's title, e.g. "Claude Code · Personal".</summary>
     public string DisplayName { get; }
 
     [ObservableProperty] private bool _isEnabled;

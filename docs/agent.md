@@ -16,10 +16,59 @@ below decides which cycles are worth writing.
 | `VIBEMETER_AGENT_STALENESS_MINUTES` | no | `20` | How old a provider's **underlying data** may be before the agent omits it from the snapshot. Minimum 1. See below. |
 | `VIBEMETER_ACCOUNT_LABEL` | no | — | Account label published with each provider (`^[a-z][a-z0-9-]{0,31}$`). Unset sends no account fields. See the README's "Account labels". |
 | `VIBEMETER_ACCOUNT_LABEL_OVERRIDES` | no | — | Per-provider labels, e.g. `codex=shared,google=personal`. |
+| `VIBEMETER_CLAUDE_ACCOUNTS` | no | — | Several Claude Code folders on this machine, each published as its own account: `folder=label` entries separated by commas, semicolons or newlines, e.g. `~/.claude=webcoda,~/.claude_personal=personal`. Unset reads the one default folder exactly as before. See below. |
 
 Invalid values fail fast at startup with one aggregated message naming every
-problem — except an invalid account label, which is ignored with a logged
-warning so a typo never stops publishing.
+problem — except an invalid account label or Claude folder entry, which is
+ignored with a logged warning so a typo never stops publishing.
+
+## Several Claude accounts on one machine
+
+Claude Code keeps one sign-in per configuration folder: `~/.claude` by default,
+or whatever `CLAUDE_CONFIG_DIR` names. Someone who runs a work sign-in in
+`~/.claude` and a personal one in `~/.claude_personal` has two Claude accounts
+on one machine, and `VIBEMETER_CLAUDE_ACCOUNTS` makes the agent read and
+publish both:
+
+```
+VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=webcoda,~/.claude_personal=personal
+```
+
+- **Unset (the default) changes nothing.** One Claude provider reads the
+  default folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) and publishes under
+  `VIBEMETER_ACCOUNT_LABEL`, exactly as before.
+- **Set, the list replaces the default folder entirely** — `CLAUDE_CONFIG_DIR`
+  is ignored for Claude. Include `~/.claude` in the list if it is one of the
+  accounts. One Claude provider per entry, in list order; each publishes under
+  its own label, and the machine label is not used for Claude.
+- **Each entry is `folder=label`**, split on the last `=`. A leading `~` and
+  `$VAR`/`${VAR}`/`%VAR%` are expanded. Labels follow the account-label rule
+  (`^[a-z][a-z0-9-]{0,31}$`). An invalid entry, a folder listed twice or a
+  label used twice is skipped with a warning at startup (the first wins); a
+  list with nothing usable falls back to the default folder and says so.
+- **Use the same label for the same account on every machine.** The server
+  keys each account by its account key (derived from the Claude organisation
+  and account, never from the folder), and the label is how the companion app
+  names it — two machines calling one account by different names make the
+  newest name win.
+- **One document per further account.** The API requires unique provider ids
+  per snapshot, so the first folder's reading rides in the usual document and
+  each further folder's in a document of its own, all with the same
+  `observedAt`. The publish policy decides once per cycle over all of them;
+  each document has its own idempotency key and queue entry. If the API is
+  unreachable or refuses the token, the remaining documents are queued at once
+  rather than each waiting out the same failure. The cycle reports the worst
+  outcome (`--once` exits non-zero if any document was queued or refused).
+- **Removing a folder does not retract its account.** The server never deletes
+  an account a document stops mentioning, so the removed folder's last reading
+  stays on the server until it ages out.
+- **Every log line names the account**, e.g. `Provider 'claude' (personal)
+  omitted: …`, and the startup line lists `claude (webcoda), claude
+  (personal), …`. `--dry-run` prints every document and summarises each
+  account on its own line.
+- The usage endpoint rate-limits by IP address, so a 429 for one folder pauses
+  the live reading for every folder; a rejected sign-in in one folder does not
+  affect the others.
 
 ## Freshness gating (why a provider can be missing from a snapshot)
 

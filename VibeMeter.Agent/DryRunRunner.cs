@@ -93,23 +93,35 @@ public sealed class DryRunRunner
         }
 
         WriteReport(collected);
-        return collected.Mapped.Request.Providers?.Count > 0 ? 0 : 1;
+        return collected.Documents.Any(document => document.Request.Providers?.Count > 0) ? 0 : 1;
     }
 
     private void WriteReport(CycleCollection collected)
     {
-        var request = collected.Mapped.Request;
-        var providers = request.Providers ?? [];
+        // Every document that would actually be sent: the primary, plus one per further
+        // account of a provider that reported several (two Claude folders). A further
+        // document only exists to carry a report, so the filter only ever hides an empty
+        // primary - which the cycle would not send either.
+        var documents = collected.Documents
+            .Select((document, index) => (Document: document, Index: index))
+            .Where(entry => entry.Index == 0 || entry.Document.Request.Providers?.Count > 0)
+            .ToList();
+        var several = documents.Count > 1;
 
-        Output.WriteLine();
-        Output.WriteLine(
-            "Snapshot that WOULD be published (pretty-printed for readability - the wire document is " +
-            "exactly this JSON without indentation, so only whitespace differs):");
-        Output.WriteLine(JsonSerializer.Serialize(request, PrettyOptions));
+        foreach (var (document, index) in documents)
+        {
+            Output.WriteLine();
+            Output.WriteLine(several
+                ? $"Snapshot document {index + 1} of {documents.Count}{DescribeAccounts(document, index)} that WOULD be published " +
+                  "(pretty-printed for readability - the wire document is exactly this JSON without indentation, so only whitespace differs):"
+                : "Snapshot that WOULD be published (pretty-printed for readability - the wire document is " +
+                  "exactly this JSON without indentation, so only whitespace differs):");
+            Output.WriteLine(JsonSerializer.Serialize(document.Request, PrettyOptions));
+        }
 
         Output.WriteLine();
         Output.WriteLine(_config.ApiBaseUrl is { } apiBaseUrl
-            ? $"Would POST to {apiBaseUrl} - nothing was sent."
+            ? $"Would POST {(several ? $"{documents.Count} documents " : "")}to {apiBaseUrl} - nothing was sent."
             : "No API base URL configured - nothing could be sent even outside a dry-run.");
 
         if (collected.Freshness.Notes.Count > 0)
@@ -122,11 +134,12 @@ public sealed class DryRunRunner
             }
         }
 
-        if (collected.Mapped.Warnings.Count > 0)
+        var warnings = collected.Documents.SelectMany(document => document.Warnings).ToList();
+        if (warnings.Count > 0)
         {
             Output.WriteLine();
             Output.WriteLine("Mapping warnings:");
-            foreach (var warning in collected.Mapped.Warnings)
+            foreach (var warning in warnings)
             {
                 Output.WriteLine($"  {warning}");
             }
@@ -135,10 +148,21 @@ public sealed class DryRunRunner
         Output.WriteLine();
         Output.WriteLine("Per-provider summary:");
 
-        var wouldPublish = providers
-            .Where(provider => provider.ProviderId is not null)
-            .GroupBy(provider => provider.ProviderId!, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        // Matched by (provider id, account label): two Claude folders share the id, and
+        // matching by id alone would describe both reports with the first one's entry.
+        // The label is the one the mapper publishes the report under, by the mapper's own
+        // rule, so the match cannot drift from what was actually mapped.
+        var wouldPublish = new Dictionary<(string ProviderId, string? AccountLabel), ProviderSnapshot>();
+        foreach (var (document, _) in documents)
+        {
+            foreach (var provider in document.Request.Providers ?? [])
+            {
+                if (provider.ProviderId is not null)
+                {
+                    wouldPublish.TryAdd((provider.ProviderId, provider.AccountLabel), provider);
+                }
+            }
+        }
 
         // The gate keeps or drops whole reports; matching by instance keeps the
         // summary honest even if two reports ever shared a provider id.
@@ -151,14 +175,15 @@ public sealed class DryRunRunner
                 continue;
             }
 
+            var name = ProviderNames.Short(usage.ProviderId, usage.AccountLabel);
             if (!keptByGate.Contains(usage))
             {
                 Output.WriteLine(
-                    $"  {usage.ProviderId,-16} OMITTED by the freshness gate - {DescribeOmission(usage, collected.Freshness.Omissions)}");
+                    $"  {name,-16} OMITTED by the freshness gate - {DescribeOmission(usage, collected.Freshness.Omissions)}");
                 continue;
             }
 
-            if (wouldPublish.TryGetValue(usage.ProviderId, out var snapshot))
+            if (wouldPublish.Remove((usage.ProviderId, _mapper.LabelFor(usage)), out var snapshot))
             {
                 // Name the surface the figures came from, when the provider has more than
                 // one. Without it a dry-run cannot tell a live reading from a file that
@@ -167,17 +192,17 @@ public sealed class DryRunRunner
                 // was once concluded from exactly that line while the live source was in
                 // fact failing on every attempt.
                 Output.WriteLine(
-                    $"  {usage.ProviderId,-16} state={snapshot.State,-16} gauges={snapshot.Gauges?.Count ?? 0}  would be published{DescribeSource(usage)}");
+                    $"  {name,-16} state={snapshot.State,-16} gauges={snapshot.Gauges?.Count ?? 0}  would be published{DescribeSource(usage)}");
             }
             else
             {
                 Output.WriteLine(
-                    $"  {usage.ProviderId,-16} kept by the freshness gate but dropped while mapping (duplicate id or provider limit) - see the mapping warnings above.");
+                    $"  {name,-16} kept by the freshness gate but dropped while mapping (duplicate id or account, or provider limit) - see the mapping warnings above.");
             }
         }
 
         var collectedCount = collected.Collected.Count(usage => usage is not null);
-        var publishedCount = providers.Count;
+        var publishedCount = documents.Sum(entry => entry.Document.Request.Providers?.Count ?? 0);
         var omittedCount = collected.Freshness.Omissions.Count;
         var droppedCount = Math.Max(0, collectedCount - publishedCount - omittedCount);
 
@@ -190,6 +215,26 @@ public sealed class DryRunRunner
     }
 
     /// <summary>
+    /// " (account 'personal')" for a further document — named by the labels it publishes
+    /// under — and nothing for the primary.
+    /// </summary>
+    private static string DescribeAccounts(MappedSnapshot document, int index)
+    {
+        if (index == 0)
+        {
+            return "";
+        }
+
+        var labels = (document.Request.Providers ?? [])
+            .Select(provider => provider.AccountLabel)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .Select(label => $"'{label}'")
+            .ToList();
+        return labels.Count == 0 ? "" : $" (account {string.Join(", ", labels)})";
+    }
+
+    /// <summary>
     /// " (source: &lt;label&gt;)" for a provider that says which of its sources supplied the
     /// figures; nothing for one with a single source. The label is the provider's own
     /// <see cref="ProviderUsage.SourceLabel"/> — never a path, a header or a token.
@@ -197,11 +242,13 @@ public sealed class DryRunRunner
     private static string DescribeSource(ProviderUsage usage) =>
         string.IsNullOrWhiteSpace(usage.SourceLabel) ? "" : $" (source: {usage.SourceLabel})";
 
-    /// <summary>The gate's omission lines all start "Provider '&lt;id&gt;' omitted: ";
-    /// the summary shows the reason without the prefix.</summary>
+    /// <summary>The gate's omission lines all start "Provider '&lt;id&gt;' omitted: " —
+    /// or "Provider '&lt;id&gt;' (&lt;label&gt;) omitted: " for a report with its own account
+    /// label, which is what keeps two Claude folders' omissions apart here; the summary shows
+    /// the reason without the prefix.</summary>
     private static string DescribeOmission(ProviderUsage usage, IReadOnlyList<string> omissions)
     {
-        var prefix = $"Provider '{usage.ProviderId}' omitted: ";
+        var prefix = FreshnessGate.OmissionPrefix(usage);
         var match = omissions.FirstOrDefault(omission => omission.StartsWith(prefix, StringComparison.Ordinal));
         return match is null
             ? "its underlying data is older than the staleness threshold."

@@ -26,6 +26,9 @@
          identical tray+publish role on Linux. -->
     <InternalsVisibleTo Include="VibeMeter" />
     <InternalsVisibleTo Include="VibeMeter.Avalonia" />
+    <!-- The tests drive the per-card provider wiring, the remote-account placement and
+         TrayPublishing.AccountLabelsFrom directly rather than through a live publish host. -->
+    <InternalsVisibleTo Include="VibeMeter.Tests" />
   </ItemGroup>
 
 </Project>

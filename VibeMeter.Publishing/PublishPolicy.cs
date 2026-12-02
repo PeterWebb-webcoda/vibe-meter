@@ -356,6 +356,21 @@ public sealed class PublishPolicy
     }
 
     /// <summary>
+    /// The same decision for a cycle that publishes several documents (one per account of a
+    /// provider with several): ONE decision on the combined fingerprint
+    /// (<see cref="ContentFingerprint.For(IReadOnlyList{SnapshotRequest})"/>), so the cycle
+    /// publishes every document or none. With one document this is exactly
+    /// <see cref="Evaluate(MappedSnapshot, DateTimeOffset)"/>, and the stored state keeps its
+    /// shape either way.
+    /// </summary>
+    public (PublishDecision Decision, string Fingerprint) Evaluate(IReadOnlyList<MappedSnapshot> snapshots, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(snapshots);
+        var fingerprint = ContentFingerprint.For(snapshots.Select(snapshot => snapshot.Request).ToList());
+        return (Decide(_store.Read(), fingerprint, now, Options, _restartPending), fingerprint);
+    }
+
+    /// <summary>
     /// Records that this fingerprint was handed to the API at
     /// <paramref name="publishedAt"/>. Called for a snapshot that was QUEUED as
     /// well as one that was accepted: a queued document is delivered by a later

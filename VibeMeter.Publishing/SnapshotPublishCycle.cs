@@ -110,16 +110,20 @@ public sealed class SnapshotPublishCycle
             _log.Warn(omission);
         }
 
-        foreach (var warning in composed.Mapped.Warnings)
+        foreach (var warning in composed.Documents.SelectMany(document => document.Warnings))
         {
             _log.Warn(warning);
         }
 
-        var providerCount = composed.Mapped.Request.Providers?.Count ?? 0;
-        if (providerCount == 0)
+        // The API requires 1..16 providers, so a document with none is never sent. In
+        // practice only the primary can be empty (a further document exists only to carry a
+        // report), and then every document is.
+        var documents = composed.Documents
+            .Where(document => (document.Request.Providers?.Count ?? 0) > 0)
+            .ToList();
+        if (documents.Count == 0)
         {
-            // The API requires 1..16 providers, so an all-stale cycle must
-            // publish nothing at all rather than an empty document.
+            // An all-stale cycle must publish nothing at all rather than an empty document.
             _log.Warn(composed.Freshness.Omissions.Count > 0
                 ? $"All {composed.Freshness.Omissions.Count} provider report(s) were omitted as stale; " +
                   "publishing nothing this cycle so a fresher reading from another machine can win the server's newest-first merge."
@@ -128,14 +132,18 @@ public sealed class SnapshotPublishCycle
         }
 
         // Worth a row at all? Asked AFTER composing, because the answer depends
-        // on the mapped document - what the freshness gate omitted is part of
+        // on the mapped documents - what the freshness gate omitted is part of
         // what changed - and BEFORE anything reaches the network or the queue.
         // The composer's observedAt is the cycle's single "now", so the same
-        // instant judges the intervals and stamps the document.
+        // instant judges the intervals and stamps every document. Asked ONCE for
+        // the whole cycle, on a fingerprint of every document: a machine reporting
+        // several accounts publishes all of them or none, so no account's
+        // observedAt falls behind the others'. One document fingerprints exactly
+        // as it always has.
         string? fingerprint = null;
         if (_policy is not null)
         {
-            var (decision, current) = _policy.Evaluate(composed.Mapped, composed.ObservedAt);
+            var (decision, current) = _policy.Evaluate(documents, composed.ObservedAt);
             if (!decision.ShouldPublish)
             {
                 _log.Info(decision.Explanation);
@@ -157,26 +165,65 @@ public sealed class SnapshotPublishCycle
             }
         }
 
-        var result = await _publisher.PublishAsync(composed.Mapped.Json, cancellationToken);
-
-        // Recorded whatever became of the attempt: a queued snapshot is still
-        // delivered by a later flush, so re-sending these same figures next
-        // cycle under a fresh timestamp would put in a second row for one
-        // reading. See PublishPolicy.RecordPublished.
-        if (_policy is not null && fingerprint is not null)
+        var outcome = CycleOutcome.Published;
+        PublishResult? earlierFailure = null;
+        foreach (var document in documents)
         {
-            _policy.RecordPublished(fingerprint, composed.ObservedAt);
+            // Only a further document names its accounts: the primary's lines read exactly
+            // as they did when there was only ever one document.
+            var accounts = ReferenceEquals(document, composed.Documents[0]) ? "" : DescribeAccounts(document);
+
+            var documentOutcome = earlierFailure is null
+                ? await PublishDocumentAsync(document, accounts, cycle, cancellationToken)
+                : QueueWithoutAttempt(document, accounts, earlierFailure);
+
+            // Recorded once, after the first attempt, whatever became of it: a queued
+            // snapshot is still delivered by a later flush, so re-sending these same
+            // figures next cycle under a fresh timestamp would put in a second row for
+            // one reading. See PublishPolicy.RecordPublished.
+            if (_policy is not null && fingerprint is not null)
+            {
+                _policy.RecordPublished(fingerprint, composed.ObservedAt);
+                fingerprint = null;
+            }
+
+            // After an auth or transient failure the next document would only wait out
+            // the same failure - up to three 30-second attempts each - so the rest of
+            // the cycle goes straight to the queue, and the next flush sends it.
+            if (documentOutcome.Result is { Outcome: PublishOutcome.AuthFailure or PublishOutcome.TransientFailure } failure)
+            {
+                earlierFailure = failure;
+            }
+
+            outcome = Worse(outcome, documentOutcome.Outcome);
         }
+
+        return outcome;
+    }
+
+    /// <summary>
+    /// Posts one document and, when the API does not take it, queues it on its own. Each
+    /// document has its own bytes and so its own idempotency key and queue entry, even when
+    /// every document of a cycle shares one observedAt.
+    /// </summary>
+    private async Task<(CycleOutcome Outcome, PublishResult? Result)> PublishDocumentAsync(
+        MappedSnapshot document,
+        string accounts,
+        Stopwatch cycle,
+        CancellationToken cancellationToken)
+    {
+        var providerCount = document.Request.Providers?.Count ?? 0;
+        var result = await _publisher.PublishAsync(document.Json, cancellationToken);
 
         var rejected = false;
         switch (result.Outcome)
         {
             case PublishOutcome.Success:
-                _log.Info($"Published snapshot for {providerCount} provider(s) in {cycle.ElapsedMilliseconds} ms.");
-                return CycleOutcome.Published;
+                _log.Info($"Published snapshot for {providerCount} provider(s){accounts} in {cycle.ElapsedMilliseconds} ms.");
+                return (CycleOutcome.Published, result);
 
             case PublishOutcome.AuthFailure:
-                _log.Error($"Authentication failed ({Describe(result)}). Snapshot queued; it will flush once {EnvironmentAccessTokenProvider.VariableName} is accepted.");
+                _log.Error($"Authentication failed ({Describe(result)}). Snapshot{accounts} queued; it will flush once {EnvironmentAccessTokenProvider.VariableName} is accepted.");
                 break;
 
             case PublishOutcome.PermanentFailure:
@@ -190,34 +237,94 @@ public sealed class SnapshotPublishCycle
                 // costs latency, and only a payload that stays refused for the
                 // whole budget is finally given up on.
                 _log.Error(
-                    $"API rejected the snapshot ({Describe(result)}); queueing it in case the API, not the payload, " +
+                    $"API rejected the snapshot{accounts} ({Describe(result)}); queueing it in case the API, not the payload, " +
                     $"is what is wrong - it will be re-offered up to {OfflineQueue.MaxRejections} times before being discarded.");
                 rejected = true;
                 break;
 
             case PublishOutcome.TransientFailure:
             default:
-                _log.Warn($"API unreachable ({Describe(result)}); snapshot queued for a later flush.");
+                _log.Warn($"API unreachable ({Describe(result)}); snapshot{accounts} queued for a later flush.");
                 break;
         }
 
+        Enqueue(document, accounts);
+        return (rejected ? CycleOutcome.RejectedPermanently : CycleOutcome.QueuedForLater, result);
+    }
+
+    /// <summary>
+    /// Queues a document without a network attempt, because an earlier document this cycle
+    /// has just met an auth or transient failure that this one would meet too.
+    /// </summary>
+    private (CycleOutcome Outcome, PublishResult? Result) QueueWithoutAttempt(
+        MappedSnapshot document,
+        string accounts,
+        PublishResult earlierFailure)
+    {
+        _log.Warn(
+            $"Snapshot{accounts} queued without an attempt: an earlier document this cycle has just failed " +
+            $"({Describe(earlierFailure)}), so trying now would only wait out the same failure.");
+        Enqueue(document, accounts);
+        return (CycleOutcome.QueuedForLater, null);
+    }
+
+    private void Enqueue(MappedSnapshot document, string accounts)
+    {
         try
         {
-            if (_queue.Enqueue(composed.Mapped.Json, composed.ObservedAt))
+            if (_queue.Enqueue(document.Json, document.Request.ObservedAt))
             {
-                _log.Info($"Snapshot queued for later upload ({_queue.Count} pending).");
+                _log.Info($"Snapshot{accounts} queued for later upload ({_queue.Count} pending).");
             }
             else
             {
-                _log.Info("Identical snapshot already queued; nothing added.");
+                _log.Info($"Identical snapshot{accounts} already queued; nothing added.");
             }
         }
         catch (Exception ex)
         {
-            _log.Error($"Could not queue the snapshot for later upload: {ex.Message}");
+            _log.Error($"Could not queue the snapshot{accounts} for later upload: {ex.Message}");
         }
+    }
 
-        return rejected ? CycleOutcome.RejectedPermanently : CycleOutcome.QueuedForLater;
+    /// <summary>
+    /// Folds per-document outcomes worst-first: a refusal is the outcome worth
+    /// investigating, so any one makes the cycle <see cref="CycleOutcome.RejectedPermanently"/>;
+    /// otherwise any queued document makes it <see cref="CycleOutcome.QueuedForLater"/>; only
+    /// a cycle whose every document was accepted is <see cref="CycleOutcome.Published"/>.
+    /// </summary>
+    internal static CycleOutcome Worse(CycleOutcome current, CycleOutcome next)
+    {
+        static int Rank(CycleOutcome outcome) => outcome switch
+        {
+            CycleOutcome.RejectedPermanently => 2,
+            CycleOutcome.QueuedForLater => 1,
+            _ => 0,
+        };
+
+        return Rank(next) > Rank(current) ? next : current;
+    }
+
+    /// <summary>
+    /// " under account 'personal'" (or "accounts 'a', 'b'") for a further document, naming
+    /// the labels it publishes under so the log says WHICH account a line is about. Labels
+    /// are short user-chosen identifiers, never paths or addresses.
+    /// </summary>
+    private static string DescribeAccounts(MappedSnapshot document)
+    {
+        var labels = (document.Request.Providers ?? [])
+            .Select(provider => provider.AccountLabel)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .Select(label => $"'{label}'")
+            .ToList();
+
+        return labels.Count switch
+        {
+            0 => " for a further account",
+            1 => $" under account {labels[0]}",
+            _ => $" under accounts {string.Join(", ", labels)}",
+        };
     }
 
     /// <summary>

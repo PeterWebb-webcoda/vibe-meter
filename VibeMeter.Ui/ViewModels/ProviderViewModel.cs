@@ -12,13 +12,68 @@ using VibeMeter.Providers.Google;
 namespace VibeMeter.Ui.ViewModels;
 
 /// <summary>
-/// Observable, UI-facing wrapper around one provider's latest
-/// <see cref="ProviderUsage"/>. One card per provider in the main window.
+/// Observable, UI-facing wrapper around one provider instance's latest
+/// <see cref="ProviderUsage"/>. One card per provider instance in the main window — which
+/// is one per provider, except Claude, which has one per configured Claude Code folder.
 /// </summary>
 public sealed partial class ProviderViewModel : ObservableObject
 {
+    /// <summary>
+    /// The provider id, e.g. <c>claude</c> — shared by every card of that provider.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately NOT unique per card: the accent colour, the compact-gauge layout, the
+    /// Google account switcher and the matching of other machines' accounts all depend on
+    /// the plain provider id. <see cref="Key"/> is what tells two cards apart.
+    /// </remarks>
     public string Id { get; }
+
+    /// <summary>
+    /// The provider's bare display name, e.g. "Claude Code", never carrying an account
+    /// label. It is what remote-account cards are titled from ("Claude Code · Home"), so a
+    /// labelled value here would read "Claude Code · Personal · Home". The card header
+    /// shows <see cref="Title"/>.
+    /// </summary>
     public string DisplayName { get; }
+
+    /// <summary>
+    /// This card's identity: the provider's <see cref="IUsageProvider.InstanceKey"/> —
+    /// the provider id for every single-instance provider and for the first Claude folder,
+    /// <c>claude@&lt;label&gt;</c> for every further Claude folder. Keys the enable toggle
+    /// in settings, the error log and the per-card fallback-source tracking.
+    /// </summary>
+    public string Key { get; }
+
+    /// <summary>The account label this card's provider instance publishes under, or null when it carries none.</summary>
+    public string? AccountLabel { get; }
+
+    /// <summary>
+    /// The provider instance this card shows. The refresh fetches through THIS reference —
+    /// never a lookup by provider id, which with two Claude folders would find the first
+    /// folder's provider for both cards.
+    /// </summary>
+    internal IUsageProvider Provider { get; }
+
+    /// <summary>
+    /// Whether the card names its account. Set by <see cref="MainViewModel"/> when this
+    /// provider has more than one card; a single configured Claude folder keeps the plain
+    /// "Claude Code" title, since there is nothing to tell it apart from.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Title))]
+    [NotifyPropertyChangedFor(nameof(ShortName))]
+    private bool _showAccountLabel;
+
+    /// <summary>
+    /// The card header: <see cref="DisplayName"/>, or e.g. "Claude Code · Personal" when
+    /// <see cref="ShowAccountLabel"/> is set — the same form as the read-only cards for
+    /// other machines' accounts, so a local and a remote account read alike.
+    /// </summary>
+    public string Title => IsTitledByLabel
+        ? $"{DisplayName} · {RemoteAccountViewModel.Capitalise(AccountLabel!)}"
+        : DisplayName;
+
+    private bool IsTitledByLabel => ShowAccountLabel && !string.IsNullOrEmpty(AccountLabel);
 
     [ObservableProperty] private ProviderState _state;
     [ObservableProperty] private string? _errorMessage;
@@ -43,15 +98,25 @@ public sealed partial class ProviderViewModel : ObservableObject
     /// <summary>Remaining % of the primary (first) gauge — drives the compact micro-bar.</summary>
     [ObservableProperty] private int _primaryPercent;
 
-    /// <summary>Short provider name for the compact bar.</summary>
-    public string ShortName => Id switch
+    /// <summary>
+    /// Short provider name for the compact bar, with the account label appended when the
+    /// card is titled by it (e.g. "Claude · Personal"), so two Claude cells differ.
+    /// </summary>
+    public string ShortName
     {
-        "codex"  => "Codex",
-        "claude" => "Claude",
-        "zai"    => "Z.ai",
-        "google" => "Google",
-        _        => DisplayName
-    };
+        get
+        {
+            var name = Id switch
+            {
+                "codex"  => "Codex",
+                "claude" => "Claude",
+                "zai"    => "Z.ai",
+                "google" => "Google",
+                _        => DisplayName
+            };
+            return IsTitledByLabel ? $"{name} · {RemoteAccountViewModel.Capitalise(AccountLabel!)}" : name;
+        }
+    }
 
     [ObservableProperty] private int _fiveHourPercent;
     [ObservableProperty] private string _fiveHourReset = "";
@@ -100,8 +165,12 @@ public sealed partial class ProviderViewModel : ObservableObject
 
     public ProviderViewModel(IUsageProvider provider)
     {
+        ArgumentNullException.ThrowIfNull(provider);
+        Provider = provider;
         Id = provider.Id;
         DisplayName = provider.DisplayName;
+        Key = provider.InstanceKey;
+        AccountLabel = string.IsNullOrWhiteSpace(provider.AccountLabel) ? null : provider.AccountLabel;
     }
 
     /// <summary>Pushes a fresh fetch result into the observable surface.</summary>

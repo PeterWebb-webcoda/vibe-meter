@@ -1,3 +1,4 @@
+using VibeMeter.Providers.Claude;
 using VibeMeter.Publishing;
 
 namespace VibeMeter.Agent;
@@ -40,6 +41,7 @@ public sealed record AgentConfig(Uri? ApiBaseUrl, TimeSpan Interval, string Queu
     public const string StalenessMinutesVariable = "VIBEMETER_AGENT_STALENESS_MINUTES";
     public const string AccountLabelVariable = "VIBEMETER_ACCOUNT_LABEL";
     public const string AccountLabelOverridesVariable = "VIBEMETER_ACCOUNT_LABEL_OVERRIDES";
+    public const string ClaudeAccountsVariable = "VIBEMETER_CLAUDE_ACCOUNTS";
     public const int MinimumIntervalSeconds = 10;
     public const int MinimumStalenessMinutes = 1;
     public static readonly TimeSpan DefaultInterval = TimeSpan.FromMinutes(5);
@@ -54,6 +56,34 @@ public sealed record AgentConfig(Uri? ApiBaseUrl, TimeSpan Interval, string Queu
     /// publishes unlabelled — a typo in a label must never stop publishing.
     /// </summary>
     public AccountLabels AccountLabels { get; init; } = AccountLabels.None;
+
+    /// <summary>
+    /// The Claude Code folders this machine reads, each published as its own account, from
+    /// <see cref="ClaudeAccountsVariable"/> (<c>folder=label</c> entries separated by commas,
+    /// semicolons or newlines — <c>~/.claude=webcoda,~/.claude_personal=personal</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Empty — the default — means exactly the behaviour before this existed:</b> one
+    /// Claude provider for the default folder (<c>CLAUDE_CONFIG_DIR</c>, else
+    /// <c>~/.claude</c>), published under the machine's account label. A NON-empty list
+    /// replaces the default folder entirely (<c>CLAUDE_CONFIG_DIR</c> is then ignored for
+    /// Claude), one provider per entry in list order, each under its own label.
+    /// </para>
+    /// <para>
+    /// Like the account labels, a bad entry never fails startup: it is skipped and explained
+    /// in <see cref="ClaudeAccountWarnings"/>. A typo in one folder must not stop the agent
+    /// publishing everything else.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<ClaudeAccountSpec> ClaudeAccounts { get; init; } = [];
+
+    /// <summary>
+    /// What was skipped while reading <see cref="ClaudeAccountsVariable"/>, for the host to
+    /// log once. Each names the entry (folder and label only — the variable holds nothing
+    /// secret).
+    /// </summary>
+    public IReadOnlyList<string> ClaudeAccountWarnings { get; init; } = [];
 
     /// <summary>
     /// Reads and validates configuration with the full requirements of the
@@ -148,11 +178,36 @@ public sealed record AgentConfig(Uri? ApiBaseUrl, TimeSpan Interval, string Queu
                 + Environment.NewLine + "  - " + string.Join(Environment.NewLine + "  - ", problems));
         }
 
+        var accountLabels = AccountLabels.Parse(
+            Environment.GetEnvironmentVariable(AccountLabelVariable),
+            Environment.GetEnvironmentVariable(AccountLabelOverridesVariable));
+
+        var (claudeAccounts, claudeWarnings) = ClaudeAccountList.Parse(
+            Environment.GetEnvironmentVariable(ClaudeAccountsVariable));
+        var warnings = claudeWarnings
+            .Select(warning => $"{ClaudeAccountsVariable}: {warning}")
+            .ToList();
+        if (claudeAccounts.Count > 0)
+        {
+            // The folder labels ARE this machine's Claude labels once a list is configured:
+            // every Claude report carries its own, so the machine label is never published
+            // for Claude. Folded in so everything that asks "which labels are mine?" sees
+            // them.
+            accountLabels = accountLabels.WithProviderLabels(
+                ClaudeProvider.ProviderId,
+                claudeAccounts.Select(account => account.Label));
+        }
+        else if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ClaudeAccountsVariable)))
+        {
+            warnings.Add(
+                $"{ClaudeAccountsVariable} is set but names no usable folder; reading the default Claude folder instead.");
+        }
+
         return new AgentConfig(apiBaseUrl!, interval, DefaultQueueDirectory(), stalenessThreshold)
         {
-            AccountLabels = AccountLabels.Parse(
-                Environment.GetEnvironmentVariable(AccountLabelVariable),
-                Environment.GetEnvironmentVariable(AccountLabelOverridesVariable)),
+            AccountLabels = accountLabels,
+            ClaudeAccounts = claudeAccounts,
+            ClaudeAccountWarnings = warnings,
         };
     }
 

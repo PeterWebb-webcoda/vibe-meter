@@ -72,7 +72,7 @@ internal sealed class ProviderCollector
             }
             catch (TimeoutException)
             {
-                AgentLog.Error($"Provider '{provider.Id}' did not respond within {FetchTimeout.TotalSeconds:0}s.");
+                AgentLog.Error($"{Publishing.ProviderNames.Describe(provider.Id, provider.AccountLabel)} did not respond within {FetchTimeout.TotalSeconds:0}s.");
                 return ErrorUsage(provider);
             }
             catch (OperationCanceledException)
@@ -83,7 +83,7 @@ internal sealed class ProviderCollector
             {
                 // Providers promise not to throw for expected conditions; this is
                 // the belt-and-braces path so one rogue provider can never end the process.
-                AgentLog.Error($"Provider '{provider.Id}' fetch failed: {ex.Message}");
+                AgentLog.Error($"{Publishing.ProviderNames.Describe(provider.Id, provider.AccountLabel)} fetch failed: {ex.Message}");
                 return ErrorUsage(provider);
             }
         });
@@ -91,10 +91,18 @@ internal sealed class ProviderCollector
         return [.. await Task.WhenAll(fetches)];
     }
 
-    private static ProviderUsage ErrorUsage(IUsageProvider provider) => new()
+    /// <summary>
+    /// The report for a provider that timed out or threw. Stamped with the instance's account
+    /// label and key: a second Claude folder's failure must be reported under ITS account,
+    /// not land in the primary's slot (or be dropped as a duplicate of it).
+    /// </summary>
+    internal static ProviderUsage ErrorUsage(IUsageProvider provider) => new()
     {
         ProviderId = provider.Id,
         DisplayName = provider.DisplayName,
         State = ProviderState.Error,
+        AccountLabel = provider.AccountLabel,
+        InstanceKey = provider.InstanceKey,
+        AccountKey = provider.AccountKey,
     };
 }

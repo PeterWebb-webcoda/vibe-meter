@@ -60,6 +60,46 @@ public static class ContentFingerprint
     {
         var withoutObservedAt = request with { ObservedAt = ObservedAtSentinel };
         var json = JsonSerializer.Serialize(withoutObservedAt, SnapshotJson.Options);
-        return "f1-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
+        return "f1-" + Hash(json);
     }
+
+    /// <summary>
+    /// Fingerprints every document one cycle publishes, as ONE value, so a host's publish
+    /// policy decides once per cycle — "has anything changed in anything this machine
+    /// reports?" — rather than once per document.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>One document gives exactly <see cref="For(SnapshotRequest)"/>.</b> A machine with
+    /// one account per provider publishes one document, and its stored fingerprint must keep
+    /// comparing equal across an upgrade; otherwise every host would spend a row on its first
+    /// cycle after updating for figures that had not changed.
+    /// </para>
+    /// <para>
+    /// Several documents hash their ordered per-document fingerprints under a different
+    /// prefix (<c>f2-</c>), so a combined value can never collide with a single document's,
+    /// and document order counts just as provider order does within one. The accepted
+    /// trade-off: a change in one account re-publishes every document — at most one row per
+    /// account per minimum interval — which also keeps every account's observedAt current.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">When <paramref name="requests"/> is empty.</exception>
+    public static string For(IReadOnlyList<SnapshotRequest> requests)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        if (requests.Count == 0)
+        {
+            throw new ArgumentException("At least one document is needed to fingerprint a cycle.", nameof(requests));
+        }
+
+        if (requests.Count == 1)
+        {
+            return For(requests[0]);
+        }
+
+        return "f2-" + Hash(string.Join("\n", requests.Select(For)));
+    }
+
+    private static string Hash(string text) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 }

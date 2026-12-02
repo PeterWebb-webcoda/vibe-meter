@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace VibeMeter.Publishing;
 
 /// <summary>
@@ -25,19 +23,27 @@ namespace VibeMeter.Publishing;
 /// </remarks>
 public sealed partial class AccountLabels
 {
+    // Declared BEFORE None: static fields initialise in textual order, and None's
+    // constructor falls back to this one.
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> NoProviderLabels =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
     /// <summary>No labels at all: every provider publishes exactly as before.</summary>
     public static readonly AccountLabels None = new(null, new Dictionary<string, string>(), []);
 
-    [GeneratedRegex("^[a-z][a-z0-9-]{0,31}$")]
-    private static partial Regex ValidLabel();
-
     private readonly IReadOnlyDictionary<string, string> _overrides;
+    private readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _providerLabels;
 
-    private AccountLabels(string? defaultLabel, IReadOnlyDictionary<string, string> overrides, IReadOnlyList<string> warnings)
+    private AccountLabels(
+        string? defaultLabel,
+        IReadOnlyDictionary<string, string> overrides,
+        IReadOnlyList<string> warnings,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? providerLabels = null)
     {
         Default = defaultLabel;
         _overrides = overrides;
         Warnings = warnings;
+        _providerLabels = providerLabels ?? NoProviderLabels;
     }
 
     /// <summary>The label for any provider without an override, or null.</summary>
@@ -49,12 +55,93 @@ public sealed partial class AccountLabels
     /// <summary>What was ignored while reading the configuration, for the host to log once.</summary>
     public IReadOnlyList<string> Warnings { get; }
 
-    /// <summary>True when <paramref name="label"/> is a label the API accepts.</summary>
-    public static bool IsValid(string? label) => label is not null && ValidLabel().IsMatch(label);
+    /// <summary>
+    /// True when <paramref name="label"/> is a label the API accepts. Delegates to
+    /// <see cref="VibeMeter.Core.AccountLabel.IsValid"/>, the single copy of the rule, so the
+    /// Claude folder list parsed in Core and the labels configured here cannot disagree.
+    /// </summary>
+    public static bool IsValid(string? label) => VibeMeter.Core.AccountLabel.IsValid(label);
 
     /// <summary>The label for <paramref name="providerId"/>, or null when none is configured.</summary>
     public string? For(string providerId) =>
-        _overrides.TryGetValue(providerId.Trim().ToLowerInvariant(), out var label) ? label : Default;
+        _overrides.TryGetValue(NormaliseProviderId(providerId), out var label) ? label : Default;
+
+    /// <summary>
+    /// Returns a copy that also knows <paramref name="labels"/> as labels this machine publishes
+    /// for <paramref name="providerId"/> — the per-folder labels of a configured Claude folder
+    /// list, where one machine publishes several accounts of one provider, each under its own
+    /// label. Calling it again for the same provider adds to the labels already folded in.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="For"/> is deliberately unchanged: it stays the fallback the mapper uses for a
+    /// report that carries no label of its own. The folded-in labels only change
+    /// <see cref="LocalLabelsFor"/>, which is what the remote-account read-back uses to leave out
+    /// the accounts this machine already shows as local cards.
+    /// </para>
+    /// <para>
+    /// An invalid label is ignored with a warning appended to <see cref="Warnings"/>, never
+    /// fatal — the same policy as the default and the overrides. Duplicates collapse to one.
+    /// </para>
+    /// </remarks>
+    public AccountLabels WithProviderLabels(string providerId, IEnumerable<string> labels)
+    {
+        ArgumentNullException.ThrowIfNull(providerId);
+        ArgumentNullException.ThrowIfNull(labels);
+
+        var provider = NormaliseProviderId(providerId);
+        var warnings = new List<string>(Warnings);
+        if (provider.Length == 0)
+        {
+            warnings.Add("Ignoring extra account labels with no provider id.");
+            return new AccountLabels(Default, _overrides, warnings, _providerLabels);
+        }
+
+        var merged = new List<string>(_providerLabels.TryGetValue(provider, out var existing) ? existing : []);
+        foreach (var raw in labels)
+        {
+            if (Validate(raw, $"the account label for '{provider}'", warnings) is { } label
+                && !merged.Contains(label, StringComparer.Ordinal))
+            {
+                merged.Add(label);
+            }
+        }
+
+        var map = new Dictionary<string, IReadOnlyList<string>>(_providerLabels, StringComparer.Ordinal);
+        if (merged.Count > 0)
+        {
+            map[provider] = merged;
+        }
+
+        return new AccountLabels(Default, _overrides, warnings, map);
+    }
+
+    /// <summary>
+    /// Every label this machine publishes for <paramref name="providerId"/>, so a remote account
+    /// under any of them is recognised as one of this machine's own. Empty when this machine
+    /// publishes the provider unlabelled.
+    /// </summary>
+    /// <remarks>
+    /// When labels were folded in for the provider (<see cref="WithProviderLabels"/>), they ARE
+    /// the local set: a configured Claude folder list gives every Claude report its own label,
+    /// so the machine-wide label from <see cref="For"/> is never published for that provider and
+    /// must not hide another machine's account that happens to use it. Otherwise the set is the
+    /// single label <see cref="For"/> returns, or empty — exactly the rule before several
+    /// accounts per provider existed.
+    /// </remarks>
+    public IReadOnlySet<string> LocalLabelsFor(string providerId)
+    {
+        ArgumentNullException.ThrowIfNull(providerId);
+
+        if (_providerLabels.TryGetValue(NormaliseProviderId(providerId), out var labels) && labels.Count > 0)
+        {
+            return new HashSet<string>(labels, StringComparer.Ordinal);
+        }
+
+        return For(providerId) is { } label
+            ? new HashSet<string>([label], StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// Builds the labels from a default and a map of overrides, as the tray app's settings
@@ -112,6 +199,8 @@ public sealed partial class AccountLabels
             ? labels
             : new AccountLabels(labels.Default, labels._overrides, [.. warnings, .. labels.Warnings]);
     }
+
+    private static string NormaliseProviderId(string providerId) => providerId.Trim().ToLowerInvariant();
 
     private static string? Validate(string? raw, string what, List<string> warnings)
     {

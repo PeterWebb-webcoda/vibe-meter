@@ -29,14 +29,49 @@ namespace VibeMeter.Providers.Claude;
 /// Adding the live source takes nothing away: a machine with no credential, a lapsed one,
 /// or no network falls back to precisely the selection it made before.
 /// </para>
+/// <para>
+/// <b>Several folders.</b> One instance reads one Claude config folder
+/// (<see cref="ClaudeConfigFolder"/>). A machine with a work and a personal sign-in gets one
+/// instance per folder, each with its own account label, credential, cost breakdown and
+/// failure backoff; only a <c>429</c> pause is shared, because the endpoint's rate rule is
+/// per address (<see cref="ClaudeRateLimitGate"/>). Every instance keeps the published id
+/// <c>claude</c> and the display name "Claude Code"; what tells them apart locally is
+/// <see cref="InstanceKey"/>, and on the wire the account label.
+/// </para>
 /// </remarks>
 public sealed class ClaudeProvider : IUsageProvider
 {
-    public string Id => "claude";
+    /// <summary>The published provider id, shared by every instance.</summary>
+    public const string ProviderId = "claude";
+
+    public string Id => ProviderId;
+
+    /// <summary>
+    /// Always "Claude Code", whatever the folder: it becomes each gauge's subtitle, remote
+    /// card titles and the published Disabled entry, none of which should carry a label.
+    /// Hosts that need to tell two cards apart compose a title from it and
+    /// <see cref="AccountLabel"/>.
+    /// </summary>
     public string DisplayName => "Claude Code";
 
-    /// <summary>What to run when the sign-in has lapsed or been refused.</summary>
-    private const string SignInCommand = "run `/login` in Claude Code";
+    /// <summary>
+    /// <c>claude</c> for the primary instance — the default folder, or the FIRST entry of a
+    /// folder list — and <c>claude@&lt;label&gt;</c> for every other. Derived from the label,
+    /// not the position, so reordering or removing an entry never moves one card's settings
+    /// onto another; and the primary keeps the bare id, so a user's saved enable/disable
+    /// state for "claude" survives configuring a list.
+    /// </summary>
+    public string InstanceKey { get; }
+
+    /// <summary>
+    /// The label this instance's folder was configured with, or null for the default folder
+    /// read without a folder list (whose label, if any, comes from the host's machine-wide
+    /// account-label settings, as before).
+    /// </summary>
+    public string? AccountLabel { get; }
+
+    /// <summary>The folder this instance reads.</summary>
+    public ClaudeConfigFolder Folder => _auth.Folder;
 
     private readonly ClaudeAuth _auth;
     private readonly Func<ClaudeApiClient> _clientFactory;
@@ -44,15 +79,30 @@ public sealed class ClaudeProvider : IUsageProvider
     /// <summary>
     /// How long to leave the live source alone after it fails — per provider instance, which
     /// in both hosts lives for the whole process — so a 429's <c>Retry-After</c> is honoured
-    /// across polls rather than forgotten with the result that carried it.
+    /// across polls rather than forgotten with the result that carried it. Its 429 pause is
+    /// kept in a gate shared by every production instance (see
+    /// <see cref="ClaudeRateLimitGate"/>).
     /// </summary>
-    private readonly ClaudeLiveSourceBackoff _liveBackoff = new();
+    private readonly ClaudeLiveSourceBackoff _liveBackoff;
 
     /// <summary>The account behind the stored token, asked once per token.</summary>
     private readonly ClaudeTokenAccountKey _tokenAccountKey = new();
 
-    private static Task<ClaudeCostDetailsData?>? _costTask;
-    private static ClaudeCostDetailsData? _lastCostData;
+    /// <summary>The key of the last account this folder was identified as, for <see cref="AccountKey"/>.</summary>
+    private volatile string? _lastAccountKey;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Stamped on this instance's NotConfigured and Error readings too, so a failing folder
+    /// is reported against the account it last belonged to rather than as a keyless entry.
+    /// </remarks>
+    public string? AccountKey => _lastAccountKey;
+
+    // Per instance, not static: a static pair let a second instance see the first's running
+    // task, skip its own run, and then show the OTHER folder's spend on its card.
+    private Task<ClaudeCostDetailsData?>? _costTask;
+    private ClaudeCostDetailsData? _lastCostData;
+    private ClaudeCostCalculator? _costCalculator;
 
     // Anthropic's data names these windows outright — the cache fields are
     // literally "five_hour" and "seven_day", and the limit kinds are "session" /
@@ -63,27 +113,120 @@ public sealed class ClaudeProvider : IUsageProvider
     internal const int FiveHourWindowSeconds = 5 * 60 * 60;      // 18 000
     internal const int SevenDayWindowSeconds = 7 * 24 * 60 * 60; // 604 800
 
-    /// <summary>Production constructor.</summary>
+    /// <summary>Production constructor: the default folder, no label of its own.</summary>
     public ClaudeProvider() : this(new ClaudeAuth()) { }
 
-    /// <summary>Testable constructor.</summary>
-    public ClaudeProvider(ClaudeAuth auth) : this(auth, () => new ClaudeApiClient()) { }
+    /// <summary>Testable constructor: the given sign-in, primary, no label of its own.</summary>
+    public ClaudeProvider(ClaudeAuth auth)
+        : this(auth, () => new ClaudeApiClient(), accountLabel: null, isPrimary: true, ClaudeRateLimitGate.Shared) { }
+
+    /// <summary>
+    /// Production constructor for one entry of a Claude folder list.
+    /// </summary>
+    /// <param name="folder">The folder to read.</param>
+    /// <param name="accountLabel">
+    /// The label to stamp on every reading, or null for none (only sensible for the primary).
+    /// Must satisfy <see cref="VibeMeter.Core.AccountLabel.IsValid"/>.
+    /// </param>
+    /// <param name="isPrimary">
+    /// True for the first entry (or the only, default, folder): its
+    /// <see cref="InstanceKey"/> is the bare <c>claude</c>. False for every other entry,
+    /// which is then keyed <c>claude@&lt;label&gt;</c> and so must have a label.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// The label is invalid, or a non-primary instance has none.
+    /// </exception>
+    public ClaudeProvider(ClaudeConfigFolder folder, string? accountLabel = null, bool isPrimary = true)
+        : this(new ClaudeAuth(folder), () => new ClaudeApiClient(), accountLabel, isPrimary, ClaudeRateLimitGate.Shared) { }
 
     /// <summary>Testable constructor, with the transport supplied.</summary>
-    internal ClaudeProvider(ClaudeAuth auth, Func<ClaudeApiClient> clientFactory)
+    /// <param name="rateLimitGate">
+    /// Where 429 pauses are shared. Null gives this instance a private gate, so that tests
+    /// built through this constructor cannot pause one another through process-wide state;
+    /// every public constructor passes <see cref="ClaudeRateLimitGate.Shared"/>.
+    /// </param>
+    internal ClaudeProvider(
+        ClaudeAuth auth,
+        Func<ClaudeApiClient> clientFactory,
+        string? accountLabel = null,
+        bool isPrimary = true,
+        ClaudeRateLimitGate? rateLimitGate = null)
     {
-        _auth = auth;
+        if (accountLabel is not null && !VibeMeter.Core.AccountLabel.IsValid(accountLabel))
+        {
+            throw new ArgumentException(
+                $"'{accountLabel}' is not a valid account label: 1-32 lowercase letters, digits and hyphens, starting with a letter.",
+                nameof(accountLabel));
+        }
+
+        _auth = auth ?? throw new ArgumentNullException(nameof(auth));
         _clientFactory = clientFactory;
+        _liveBackoff = new ClaudeLiveSourceBackoff(rateLimitGate);
+        AccountLabel = accountLabel;
+        InstanceKey = KeyFor(accountLabel, isPrimary);
     }
+
+    /// <summary>
+    /// The <see cref="InstanceKey"/> an instance with this label and position would have:
+    /// <c>claude</c> for the primary, <c>claude@&lt;label&gt;</c> otherwise. For hosts that need
+    /// the key (a settings toggle, say) without building a provider.
+    /// </summary>
+    /// <exception cref="ArgumentException">A non-primary instance with no label.</exception>
+    public static string KeyFor(string? accountLabel, bool isPrimary)
+    {
+        if (isPrimary) return ProviderId;
+
+        if (string.IsNullOrWhiteSpace(accountLabel))
+        {
+            throw new ArgumentException(
+                "Only the primary Claude instance may be unlabelled: every other one is keyed by its label.",
+                nameof(accountLabel));
+        }
+
+        return $"{ProviderId}@{accountLabel}";
+    }
+
+    /// <summary>
+    /// The providers a Claude folder list asks for: with no entries, today's single provider
+    /// for the default folder, unlabelled; otherwise one per entry, in list order, the first
+    /// primary, each carrying its label. A configured list fully replaces the default folder,
+    /// so <c>CLAUDE_CONFIG_DIR</c> plays no part then.
+    /// </summary>
+    public static IReadOnlyList<ClaudeProvider> ForAccounts(IReadOnlyList<ClaudeAccountSpec>? accounts)
+    {
+        if (accounts is null || accounts.Count == 0)
+            return [new ClaudeProvider()];
+
+        var providers = new List<ClaudeProvider>(accounts.Count);
+        for (var i = 0; i < accounts.Count; i++)
+        {
+            providers.Add(new ClaudeProvider(
+                ClaudeConfigFolder.ForDirectory(accounts[i].ConfigDir),
+                accounts[i].Label,
+                isPrimary: i == 0));
+        }
+
+        return providers;
+    }
+
+    /// <summary>The background cost run in flight or last finished, for tests to await.</summary>
+    internal Task<ClaudeCostDetailsData?>? PendingCostCalculation => _costTask;
+
+    /// <summary>The 429 gate this instance honours, for tests to assert sharing.</summary>
+    internal ClaudeRateLimitGate RateLimitGate => _liveBackoff.RateLimitGate;
 
     public async Task<ProviderUsage> FetchAsync()
     {
         // 1. Not installed / no local state at all?
         if (!_auth.IsConfigured)
         {
-            return NotConfigured(
-                "Install and sign in to Claude on this PC " +
-                "(the CLI or the desktop app), then refresh.");
+            // A named folder is not "Claude on this PC": the user listed it, so say which one
+            // is empty and how to sign THAT folder in.
+            return NotConfigured(Folder.IsDefault
+                ? "Install and sign in to Claude on this PC " +
+                  "(the CLI or the desktop app), then refresh."
+                : $"No Claude Code sign-in found in {Folder.DisplayPath}. " +
+                  $"To use this folder, {Folder.SignInCommand}, then refresh.");
         }
 
         // 2. Read account / plan metadata (non-secret). Absent for desktop-only users,
@@ -110,13 +253,19 @@ public sealed class ClaudeProvider : IUsageProvider
             await _tokenAccountKey.ResolveAsync(
                 live.Credential, live.Snapshot is not null, _clientFactory, DateTimeOffset.Now)
             ?? DeriveAccountKey(account);
+        if (accountKey is not null)
+        {
+            _lastAccountKey = accountKey;
+        }
 
         // 4. Merge with the local surfaces. The live reading wins when there is one;
         //    otherwise the selection is exactly what it was before this source existed —
         //    the richest local surface that has any figures, NOT simply the most recently
         //    written one (see ClaudeUsageSources.Merge for why that distinction is the
         //    whole bug that selection was rewritten to fix).
-        var snapshot = await ClaudeUsageSources.ReadBestAsync(live.Snapshot);
+        //    For a named folder the machine-wide desktop history counts only when it was taken
+        //    under this folder's own organisation (ClaudeConfigFolder explains why).
+        var snapshot = await ClaudeUsageSources.ReadBestAsync(live.Snapshot, Folder, account?.OrganizationUuid);
         if (snapshot is null)
         {
             // A lapsed sign-in with nothing on disk is a specific, fixable state, so say so
@@ -124,7 +273,7 @@ public sealed class ClaudeProvider : IUsageProvider
             return NotConfigured(live.Note ??
                 "Claude is installed but hasn't written any usage figures yet. " +
                 "Run Claude Code or open the Claude desktop app for a minute, then refresh. " +
-                $"Looked in: {string.Join(" and ", ClaudeUsageSources.CandidatePaths)}");
+                $"Looked in: {string.Join(" and ", ClaudeUsageSources.CandidatePathsFor(Folder))}");
         }
 
         // Trigger cost calculation in the background so we don't block normal UI load.
@@ -138,7 +287,22 @@ public sealed class ClaudeProvider : IUsageProvider
                 // corrected rate table takes effect without requiring an app restart.
                 _lastCostData = fresh;
             }
-            _costTask = Task.Run(() => ClaudeCostCalculator.CalculateCostsAsync());
+
+            // The transcript folder is resolved HERE, on the polling thread, not inside the
+            // background run: the default folder follows CLAUDE_CONFIG_DIR, and resolving it
+            // later on a pool thread could read a different folder than the figures came from.
+            // If it has moved, the old folder's cache and last result no longer describe this
+            // card, so both are dropped.
+            var projectsDir = Folder.ProjectsDir;
+            if (_costCalculator is null
+                || !string.Equals(_costCalculator.ProjectsDir, projectsDir, StringComparison.Ordinal))
+            {
+                if (_costCalculator is not null) _lastCostData = null;
+                _costCalculator = new ClaudeCostCalculator(projectsDir);
+            }
+
+            var calculator = _costCalculator;
+            _costTask = Task.Run(calculator.CalculateCostsAsync);
         }
 
         ClaudeCostDetailsData? costData = _lastCostData;
@@ -209,6 +373,9 @@ public sealed class ClaudeProvider : IUsageProvider
 
             // Hashed here, at the point of reading: the raw UUIDs go no further.
             AccountKey = accountKey,
+
+            AccountLabel = AccountLabel,
+            InstanceKey = InstanceKey,
         };
     }
 
@@ -306,7 +473,7 @@ public sealed class ClaudeProvider : IUsageProvider
         {
             var expiry = credential.ExpiresAt!.Value.ToLocalTime();
             return new LiveUsageAttempt(null, credential,
-                $"Claude sign-in expired {expiry:yyyy-MM-dd} — {SignInCommand} on this PC to renew it.",
+                $"Claude sign-in{ForFolder(auth.Folder)} expired {expiry:yyyy-MM-dd} — {auth.Folder.SignInCommand} on this PC to renew it.",
                 LiveNotUsed($"the stored Claude sign-in expired {expiry:yyyy-MM-dd}"));
         }
 
@@ -319,12 +486,13 @@ public sealed class ClaudeProvider : IUsageProvider
         }
 
         using var client = clientFactory();
+        var attempt = backoff.BeginAttempt();
         var result = await client.GetUsageAsync(credential.AccessToken!);
 
         switch (result.Outcome)
         {
             case ClaudeApiOutcome.Success:
-                backoff.RecordSuccess();
+                backoff.RecordSuccess(attempt);
                 return new LiveUsageAttempt(
                     // Observed now, because we asked now. That is the whole point of this source.
                     ClaudeUsageSources.FromLiveApi(result.Data, DateTime.Now), credential, null);
@@ -338,7 +506,7 @@ public sealed class ClaudeProvider : IUsageProvider
 
             case ClaudeApiOutcome.CredentialRejected:
             {
-                var note = $"Claude sign-in was rejected — {SignInCommand} on this PC to renew it.";
+                var note = $"Claude sign-in{ForFolder(auth.Folder)} was rejected — {auth.Folder.SignInCommand} on this PC to renew it.";
                 backoff.RecordFailure(now, result.Detail ?? "the usage endpoint refused the credential", note);
                 return new LiveUsageAttempt(null, credential, note, LiveNotUsed(backoff.PausedReason));
             }
@@ -354,12 +522,24 @@ public sealed class ClaudeProvider : IUsageProvider
         }
     }
 
+    /// <summary>
+    /// " for ~/.claude_personal" for a named folder, so a lapsed or refused sign-in names the
+    /// folder it belongs to; empty for the default folder, whose messages read as they did.
+    /// </summary>
+    private static string ForFolder(ClaudeConfigFolder folder) =>
+        folder.IsDefault ? "" : $" for {folder.DisplayPath}";
+
+    // Both stamp the label and key too: a failing account must still be told apart from the
+    // other folder's card, and reported under its own label.
     private ProviderUsage NotConfigured(string message) => new()
     {
         ProviderId = Id,
         DisplayName = DisplayName,
         State = ProviderState.NotConfigured,
-        ErrorMessage = message
+        ErrorMessage = message,
+        AccountLabel = AccountLabel,
+        InstanceKey = InstanceKey,
+        AccountKey = _lastAccountKey,
     };
 
     private ProviderUsage Error(string message) => new()
@@ -367,7 +547,10 @@ public sealed class ClaudeProvider : IUsageProvider
         ProviderId = Id,
         DisplayName = DisplayName,
         State = ProviderState.Error,
-        ErrorMessage = message
+        ErrorMessage = message,
+        AccountLabel = AccountLabel,
+        InstanceKey = InstanceKey,
+        AccountKey = _lastAccountKey,
     };
 
     /// <summary>

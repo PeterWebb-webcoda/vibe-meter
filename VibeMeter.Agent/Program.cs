@@ -151,7 +151,7 @@ internal static class Program
         }
 
         using var publisher = new SnapshotPublisher(config.ApiBaseUrl!, tokenProvider);
-        var host = new AgentHost(config, CreateProviders(), CreateMapper(config), publisher, queue);
+        var host = new AgentHost(config, CreateProviders(config), CreateMapper(config), publisher, queue);
 
         if (mode == AgentLaunchMode.Once)
         {
@@ -221,7 +221,7 @@ internal static class Program
         // recording publisher to pin the publishes-nothing guarantee.)
         var runner = new DryRunRunner(
             config,
-            CreateProviders(),
+            CreateProviders(config),
             CreateMapper(config),
             new NeverPublishPublisher(),
             Console.Out);
@@ -256,7 +256,7 @@ internal static class Program
     /// </summary>
     private static SnapshotMapper CreateMapper(AgentConfig config)
     {
-        foreach (var warning in config.AccountLabels.Warnings)
+        foreach (var warning in config.ClaudeAccountWarnings.Concat(config.AccountLabels.Warnings))
         {
             AgentLog.Warn(warning);
         }
@@ -264,11 +264,16 @@ internal static class Program
         return new SnapshotMapper(config.AccountLabels);
     }
 
-    // Same provider set the WPF app registers; each constructs parameterless
-    // and reports NotConfigured itself when its local credentials are absent.
-    private static IUsageProvider[] CreateProviders() =>
+    /// <summary>
+    /// Same provider set the WPF app registers; each reports NotConfigured itself when its
+    /// local credentials are absent. Claude contributes one provider per configured folder
+    /// (<see cref="AgentConfig.ClaudeAccounts"/>), in list order — or, with no list, the one
+    /// default-folder provider it always has. Order matters: it is the order of the
+    /// published documents and of the content fingerprint, so it must not wander.
+    /// </summary>
+    internal static IUsageProvider[] CreateProviders(AgentConfig config) =>
     [
-        new ClaudeProvider(),
+        .. ClaudeProvider.ForAccounts(config.ClaudeAccounts),
         new CodexProvider(),
         new ZaiProvider(),
         new GoogleProvider(),

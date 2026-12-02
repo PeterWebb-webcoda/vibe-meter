@@ -6,8 +6,9 @@ namespace VibeMeter.Publishing;
 /// </summary>
 /// <remarks>
 /// <para>
-/// An account is someone else's only when it carries a label AND that label differs from
-/// the one this machine publishes for the provider. Two consequences follow, both
+/// An account is someone else's only when it carries a label AND that label is none of the
+/// labels this machine publishes for the provider (<see cref="AccountLabels.LocalLabelsFor"/>
+/// — several when the machine reads several Claude folders). Two consequences follow, both
 /// deliberate:
 /// </para>
 /// <list type="bullet">
@@ -47,7 +48,11 @@ public static class RemoteAccountSelection
                 continue;
             }
 
-            if (localLabels.For(providerId) is not { } ownLabel)
+            // Every label this machine publishes the provider under — one per configured
+            // Claude folder, or the single machine label — so none of this machine's own
+            // accounts comes back as a "remote" card beside its local one.
+            var ownLabels = localLabels.LocalLabelsFor(providerId);
+            if (ownLabels.Count == 0)
             {
                 continue;
             }
@@ -57,7 +62,7 @@ public static class RemoteAccountSelection
                 var label = account?.AccountLabel?.Trim();
 
                 // A label the API itself would not accept is not one to display either.
-                if (account is null || !AccountLabels.IsValid(label) || label == ownLabel)
+                if (account is null || !AccountLabels.IsValid(label) || ownLabels.Contains(label!))
                 {
                     continue;
                 }

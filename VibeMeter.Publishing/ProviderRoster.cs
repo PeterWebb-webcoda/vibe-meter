@@ -54,20 +54,29 @@ public static class ProviderRoster
     /// would read as new figures every time and defeat
     /// <see cref="PublishPolicy"/>.
     /// </param>
+    /// <remarks>
+    /// Reports and known providers are matched by INSTANCE key
+    /// (<see cref="ProviderUsage.InstanceKey"/> against
+    /// <see cref="IUsageProvider.InstanceKey"/>), not by provider id: a machine that reads
+    /// two Claude folders has two known <c>claude</c> providers and two <c>claude</c>
+    /// reports, and both must survive — keyed by id, the second reading would be dropped
+    /// and a switched-off second account would never be stated as off. For every provider
+    /// with a single instance the instance key IS the id, so nothing changes for them.
+    /// </remarks>
     public static IReadOnlyList<ProviderUsage> IncludingDisabled(
         IReadOnlyList<ProviderUsage> collected,
         IReadOnlyList<IUsageProvider> known)
     {
-        // Provider ids are matched case-insensitively, as ProviderRegistry.Get
-        // does, so a registry and a report that disagree on casing cannot
-        // produce one entry for the reading and another claiming it is off.
+        // Matched case-insensitively, as ProviderRegistry.Get does, so a registry
+        // and a report that disagree on casing cannot produce one entry for the
+        // reading and another claiming it is off.
         var reports = new Dictionary<string, ProviderUsage>(StringComparer.OrdinalIgnoreCase);
         foreach (var usage in collected)
         {
             if (usage is not null)
             {
                 // First wins, matching SnapshotMapper's duplicate handling.
-                reports.TryAdd(usage.ProviderId, usage);
+                reports.TryAdd(usage.InstanceKey, usage);
             }
         }
 
@@ -76,12 +85,12 @@ public static class ProviderRoster
 
         foreach (var provider in known)
         {
-            if (provider is null || !placed.Add(provider.Id))
+            if (provider is null || !placed.Add(provider.InstanceKey))
             {
                 continue;
             }
 
-            roster.Add(reports.TryGetValue(provider.Id, out var report) ? report : Disabled(provider));
+            roster.Add(reports.TryGetValue(provider.InstanceKey, out var report) ? report : Disabled(provider));
         }
 
         // A report for something outside the known set should be impossible —
@@ -89,7 +98,7 @@ public static class ProviderRoster
         // over a bookkeeping mismatch would be far worse than appending it.
         foreach (var usage in collected)
         {
-            if (usage is not null && placed.Add(usage.ProviderId))
+            if (usage is not null && placed.Add(usage.InstanceKey))
             {
                 roster.Add(usage);
             }
@@ -101,12 +110,19 @@ public static class ProviderRoster
     /// <summary>
     /// A provider stated as off. No gauges: there is no current reading to
     /// report, and an empty gauge list is what tells the reader so (the API
-    /// accepts 0..16).
+    /// accepts 0..16). Stamped with the instance's account label, instance key and
+    /// last known account key, so a switched-off second Claude account is retracted
+    /// under ITS label — not under the machine's, where it would claim the primary
+    /// account was off — and on the stored account its live readings used, rather
+    /// than as a separate label-only account that would linger beside it.
     /// </summary>
     private static ProviderUsage Disabled(IUsageProvider provider) => new()
     {
         ProviderId = provider.Id,
         DisplayName = provider.DisplayName,
         State = ProviderState.Disabled,
+        AccountLabel = provider.AccountLabel,
+        InstanceKey = provider.InstanceKey,
+        AccountKey = provider.AccountKey,
     };
 }

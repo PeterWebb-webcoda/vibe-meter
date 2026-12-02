@@ -12,8 +12,8 @@ namespace VibeMeter.Providers.Claude;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Reads <c>projects\**\*.jsonl</c> under the Claude config directory (<c>~/.claude</c>, or
-/// <c>CLAUDE_CONFIG_DIR</c>) — the per-project conversation
+/// Reads <c>projects\**\*.jsonl</c> under ONE Claude config directory (the instance's
+/// <see cref="ProjectsDir"/>) — the per-project conversation
 /// transcripts the Claude Code CLI writes. Each <c>type:"assistant"</c> line carries a
 /// <c>message.usage</c> block (input/output/cache tokens), a <c>message.model</c> (which
 /// varies per record), and optionally a transcript-native <c>costUSD</c>.
@@ -34,20 +34,52 @@ namespace VibeMeter.Providers.Claude;
 public sealed class ClaudeCostCalculator
 {
     /// <summary>
-    /// The transcript tree, inside the same config directory as the credential and usage
-    /// cache. Resolved per call, not once: <c>CLAUDE_CONFIG_DIR</c> relocates the whole
-    /// tree, and a cost breakdown read from a different folder than the usage figures would
-    /// total one account's spend under another account's card.
+    /// Binds a calculator to one transcript tree — the <c>projects</c> folder of one Claude
+    /// config directory.
     /// </summary>
-    private static string ProjectsDir => ClaudeUsageSources.ConfigFile("projects");
+    /// <remarks>
+    /// <para>
+    /// An instance per folder, not one static calculator, because a static one breaks as soon
+    /// as a machine reads two folders: its single cache would fold BOTH folders' transcripts
+    /// into one total (the fold reads every cached file), its eviction would compare that
+    /// shared cache against one folder's file list and keep throwing the other's parsed files
+    /// away, and two providers' background runs would mutate one dictionary at once.
+    /// </para>
+    /// <para>
+    /// One instance is still not safe for concurrent runs; its owner
+    /// (<see cref="ClaudeProvider"/>) starts a run only when the previous one has finished.
+    /// </para>
+    /// </remarks>
+    public ClaudeCostCalculator(string projectsDir)
+    {
+        if (string.IsNullOrWhiteSpace(projectsDir))
+            throw new ArgumentException("A transcript folder is required.", nameof(projectsDir));
+
+        ProjectsDir = projectsDir;
+    }
+
+    /// <summary>Binds a calculator to the transcript tree of <paramref name="folder"/>, as it resolves now.</summary>
+    public ClaudeCostCalculator(ClaudeConfigFolder folder) : this(folder.ProjectsDir) { }
+
+    /// <summary>
+    /// The transcript tree, inside the same config directory as the credential and usage
+    /// cache it is reported beside — a cost breakdown read from a different folder than the
+    /// usage figures would total one account's spend under another account's card.
+    /// </summary>
+    public string ProjectsDir { get; }
 
     /// <summary>
     /// Per-file cache keyed by full path. The value holds the file's mtime (to detect
-    /// appends) and the parsed records. Static so it survives across calc runs.
+    /// appends) and the parsed records. Per instance, so it survives across this folder's
+    /// runs and never holds another folder's files.
     /// </summary>
-    private static readonly Dictionary<string, FileCacheEntry> FileCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FileCacheEntry> _fileCache = new(StringComparer.Ordinal);
 
-    public static async Task<ClaudeCostDetailsData?> CalculateCostsAsync()
+    /// <summary>
+    /// Reads this folder's transcripts (re-parsing only files that changed since the last run)
+    /// and folds them into the cost breakdown, or null when the folder has no transcript tree.
+    /// </summary>
+    public async Task<ClaudeCostDetailsData?> CalculateCostsAsync()
     {
         if (!Directory.Exists(ProjectsDir))
             return null;
@@ -66,18 +98,18 @@ public sealed class ClaudeCostCalculator
         // 2. Refresh the cache: parse only new/changed files.
         foreach (var (path, mtime) in liveFiles)
         {
-            if (FileCache.TryGetValue(path, out var cached) && cached.Mtime == mtime)
+            if (_fileCache.TryGetValue(path, out var cached) && cached.Mtime == mtime)
                 continue;
 
             var entries = await ParseFileAsync(path);
-            FileCache[path] = new FileCacheEntry(mtime, entries);
+            _fileCache[path] = new FileCacheEntry(mtime, entries);
         }
 
         // 3. Evict cache entries for deleted files (only when it could matter).
-        if (FileCache.Count > liveFiles.Count + 16)
+        if (_fileCache.Count > liveFiles.Count + 16)
         {
-            var stale = FileCache.Keys.Where(p => !livePaths.Contains(p)).ToList();
-            foreach (var p in stale) FileCache.Remove(p);
+            var stale = _fileCache.Keys.Where(p => !livePaths.Contains(p)).ToList();
+            foreach (var p in stale) _fileCache.Remove(p);
         }
 
         // 4. Re-fold all cached entries into fresh aggregates. Cost is computed here, not
@@ -100,7 +132,7 @@ public sealed class ClaudeCostCalculator
         // message id: early rows contain partial output usage and the final row contains
         // the completed usage. Merge those rows before folding or input/cache tokens are
         // billed two or three times for a single response.
-        foreach (var r in DeduplicateRecords(FileCache.Values.SelectMany(e => e.Records)))
+        foreach (var r in DeduplicateRecords(_fileCache.Values.SelectMany(e => e.Records)))
         {
             if (r.TimestampUtc < monthAgo) continue;
 

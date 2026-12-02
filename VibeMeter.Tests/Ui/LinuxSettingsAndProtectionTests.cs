@@ -141,6 +141,9 @@ public sealed class LinuxSettingsAndProtectionTests : IDisposable
         settings.LaunchAtStartup = true;
         settings.PublishEnabled = true;
         settings.PublishApiBaseUrl = "https://example.invalid";
+        settings.ProviderEnabled["claude@personal"] = false;
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = "/home/someone/.claude", Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = "/home/someone/.claude_personal", Label = "personal" });
         service.Save(settings);
 
         vm.CycleTint();
@@ -150,6 +153,13 @@ public sealed class LinuxSettingsAndProtectionTests : IDisposable
         Assert.True(after.LaunchAtStartup);
         Assert.True(after.PublishEnabled);
         Assert.Equal("https://example.invalid", after.PublishApiBaseUrl);
+
+        // The Claude folder list is the settings window's alone: a main-view-model save
+        // must carry it, and the per-folder toggle, through untouched.
+        Assert.False(after.ProviderEnabled["claude@personal"]);
+        Assert.Equal(
+            new[] { ("/home/someone/.claude", "webcoda"), ("/home/someone/.claude_personal", "personal") },
+            after.ClaudeAccounts.Select(a => (a.ConfigDir, a.Label)).ToArray());
     }
 
     [Fact]
