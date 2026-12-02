@@ -328,6 +328,26 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         Assert.Null(await new ClaudeCostCalculator(Path.Combine(_scratch, "no-such-folder")).CalculateCostsAsync());
     }
 
+    [Fact]
+    public async Task SigningAFolderOut_DropsTheRememberedKey_SoTheNotConfiguredReadingIsNotFiledUnderTheOldAccount()
+    {
+        var dir = Folder("work");
+        WriteAccount(dir, WorkOrg, WorkAccount);
+        CopyCliCache(dir);
+        var provider = Provider(dir, "webcoda", isPrimary: true);
+
+        var signedIn = await provider.FetchAsync();
+        Assert.Equal(ClaudeProvider.DeriveAccountKey(WorkOrg, WorkAccount), signedIn.AccountKey);
+
+        File.Delete(Path.Combine(dir, ".claude.json"));
+        File.Delete(Path.Combine(dir, "usage_cache.json"));
+        var signedOut = await provider.FetchAsync();
+
+        Assert.Equal(ProviderState.NotConfigured, signedOut.State);
+        Assert.Null(signedOut.AccountKey);
+        Assert.Null(provider.AccountKey);
+    }
+
     // ------------------------------------------------------------------------- helpers
 
     private string Folder(string name)

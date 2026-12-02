@@ -162,10 +162,20 @@
             <TextBox Text="{Binding ClaudeAccountsText, UpdateSourceTrigger=PropertyChanged}"
                      AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="60"
                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-            <TextBlock Text="One per line: folder=label, e.g. ~/.claude=webcoda and ~/.claude_personal=personal. Leave empty to read just ~/.claude. Takes effect after restarting Vibe Meter."
+            <TextBlock Text="Optional. One per line: folder=label, e.g. ~/.claude=work and ~/.claude_personal=personal. Leave empty to read only the default Claude folder, as before. Takes effect after restarting Vibe Meter."
                        FontSize="11" Foreground="#B0B0C0" Margin="0,0,0,6" TextWrapping="Wrap"/>
             <TextBlock Text="{Binding ClaudeAccountsStatusText}" FontSize="11" Foreground="#FFB37C"
-                       TextWrapping="Wrap" Margin="0,0,0,4"/>
+                       TextWrapping="Wrap" Margin="0,0,0,4">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
 
             <Border Height="1" Background="#38FFFFFF" Margin="0,12"/>
 

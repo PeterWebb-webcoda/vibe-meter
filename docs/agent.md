@@ -36,7 +36,10 @@ VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=webcoda,~/.claude_personal=personal
 
 - **Unset (the default) changes nothing.** One Claude provider reads the
   default folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) and publishes under
-  `VIBEMETER_ACCOUNT_LABEL`, exactly as before.
+  `VIBEMETER_ACCOUNT_LABEL`, as before. One small difference with a label set:
+  a failed or not-signed-in Claude reading now carries the account key of the
+  last account seen, so the API files it under that account rather than a
+  separate label-only entry.
 - **Set, the list replaces the default folder entirely** — `CLAUDE_CONFIG_DIR`
   is ignored for Claude. Include `~/.claude` in the list if it is one of the
   accounts. One Claude provider per entry, in list order; each publishes under
