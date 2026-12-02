@@ -20,7 +20,8 @@ internal sealed class GoogleQuotaSummary
 /// <summary>One model group (e.g. "Gemini Models") with its buckets.</summary>
 internal sealed record GoogleQuotaGroup(
     string DisplayName,
-    IReadOnlyList<GoogleQuotaBucket> Buckets)
+    IReadOnlyList<GoogleQuotaBucket> Buckets,
+    string? Description = null)
 {
     /// <summary>
     /// True when this group's buckets are quota <i>windows</i> (each carries a
@@ -57,11 +58,16 @@ internal sealed record GoogleModelQuota(
 /// <summary>Parses the Cloud Code JSON responses.</summary>
 internal static class GoogleResponseParser
 {
-    public static GoogleQuotaSummary ParseQuotaSummary(JsonDocument doc)
+    public static GoogleQuotaSummary ParseQuotaSummary(JsonDocument doc) =>
+        ParseQuotaSummary(doc.RootElement);
+
+    /// <summary>Element-rooted overload — lets the Antigravity hub client unwrap its
+    /// Connect-protocol "response" envelope before parsing.</summary>
+    public static GoogleQuotaSummary ParseQuotaSummary(JsonElement root)
     {
         var groups = new List<GoogleQuotaGroup>();
-        if (doc.RootElement.ValueKind != JsonValueKind.Object) return new GoogleQuotaSummary();
-        if (!doc.RootElement.TryGetProperty("groups", out var groupsEl) ||
+        if (root.ValueKind != JsonValueKind.Object) return new GoogleQuotaSummary();
+        if (!root.TryGetProperty("groups", out var groupsEl) ||
             groupsEl.ValueKind != JsonValueKind.Array)
         {
             return new GoogleQuotaSummary();
@@ -76,6 +82,11 @@ internal static class GoogleResponseParser
                 ? dn.GetString() ?? "Models"
                 : "Models";
 
+            string? groupDescription = groupEl.TryGetProperty("description", out var gdesc) &&
+                                       gdesc.ValueKind == JsonValueKind.String
+                ? gdesc.GetString()
+                : null;
+
             var buckets = new List<GoogleQuotaBucket>();
             if (groupEl.TryGetProperty("buckets", out var bucketsEl) &&
                 bucketsEl.ValueKind == JsonValueKind.Array)
@@ -89,7 +100,7 @@ internal static class GoogleResponseParser
 
             if (buckets.Count > 0)
             {
-                groups.Add(new GoogleQuotaGroup(displayName, buckets));
+                groups.Add(new GoogleQuotaGroup(displayName, buckets, groupDescription));
             }
         }
 

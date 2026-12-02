@@ -116,12 +116,18 @@ public sealed class GoogleProvider : IUsageProvider
             return Error($"Google auth failed for {active.Email}: {ex.Message}");
         }
 
-        // 2. retrieveUserQuotaSummary carries the gauges.
+        // 2. retrieveUserQuotaSummary carries the gauges. The locally-running Antigravity
+        //    language server is preferred: its summary is a superset of the direct Cloud
+        //    Code call, adding model-scoped pools (e.g. "Gemini 4 Argon" weekly) that
+        //    Google publishes nowhere else. When no hub is reachable (IDE closed), fall
+        //    back to the direct call, which still serves the two main windowed groups.
         GoogleQuotaSummary summary;
         try
         {
-            using var doc = await GoogleApiClient.RetrieveUserQuotaSummaryAsync(accessToken);
-            summary = GoogleResponseParser.ParseQuotaSummary(doc);
+            var viaHub = await AntigravityHub.TryFetchQuotaSummaryAsync();
+            summary = viaHub is { Groups.Count: > 0 }
+                ? viaHub
+                : await FetchSummaryDirectAsync(accessToken);
         }
         catch (Exception ex)
         {
@@ -184,6 +190,14 @@ public sealed class GoogleProvider : IUsageProvider
                 ? null
                 : $"Partial — tier lookup failed: {tierError}",
         };
+    }
+
+    /// <summary>The direct Cloud Code summary — the fallback when no language-server
+    /// hub is reachable. Kept as its own step so the hub path reads plainly above.</summary>
+    private static async Task<GoogleQuotaSummary> FetchSummaryDirectAsync(string accessToken)
+    {
+        using var doc = await GoogleApiClient.RetrieveUserQuotaSummaryAsync(accessToken);
+        return GoogleResponseParser.ParseQuotaSummary(doc);
     }
 
     /// <summary>
@@ -380,7 +394,11 @@ public sealed class GoogleProvider : IUsageProvider
                 PercentRemaining: ToPercent(bucket.RemainingFraction),
                 ResetAt: bucket.ResetAtUtc?.ToLocalTime(),
                 ResetWindowSeconds: NamedWindowSeconds(bucket.Window),
-                TooltipText: BuildTooltip($"{group.DisplayName} — {bucket.DisplayName}", bucket.Description));
+                // The group description carries the pool's semantics (e.g. "Argon quota
+                // is separate… Higher Argon quota … on Ultra plans"), so it leads.
+                TooltipText: BuildTooltip(
+                    group.Description is { Length: > 0 } gdesc ? $"{gdesc}\n\n{group.DisplayName} — {bucket.DisplayName}" : $"{group.DisplayName} — {bucket.DisplayName}",
+                    bucket.Description));
         }
     }
 
@@ -446,15 +464,21 @@ public sealed class GoogleProvider : IUsageProvider
     private static string? BuildTooltip(string header, string? description) =>
         string.IsNullOrWhiteSpace(description) ? header : $"{header}\n\n{description}";
 
-    /// <summary>Shortens "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude/GPT".</summary>
+    /// <summary>
+    /// Shortens a quota-group display name for gauge titles. "Gemini Models" and
+    /// "Claude and GPT models" get their stable short forms, but other Gemini-named
+    /// groups keep their full name — Google's model-scoped pools ("Gemini 4 Argon")
+    /// would otherwise collapse to "Gemini" and collide with the group-level gauge.
+    /// </summary>
     private static string ShortGroupName(string displayName) =>
         displayName switch
         {
-            var s when s.StartsWith("Gemini", StringComparison.OrdinalIgnoreCase) => "Gemini",
+            var s when s.StartsWith("Gemini Models", StringComparison.OrdinalIgnoreCase) => "Gemini",
             var s when s.Contains("Claude", StringComparison.OrdinalIgnoreCase) &&
                        s.Contains("GPT", StringComparison.OrdinalIgnoreCase) => "Claude/GPT",
             var s when s.Contains("Claude", StringComparison.OrdinalIgnoreCase) => "Claude",
             var s when s.Contains("GPT", StringComparison.OrdinalIgnoreCase) => "GPT",
+            var s when s.StartsWith("Gemini", StringComparison.OrdinalIgnoreCase) => s,
             _ => displayName.Split(' ').FirstOrDefault() ?? displayName,
         };
 

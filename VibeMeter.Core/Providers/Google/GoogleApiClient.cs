@@ -31,9 +31,28 @@ internal static class GoogleApiClient
 
     private const string FullEligibilityMode = "FULL_ELIGIBILITY_CHECK";
 
-    // Cockpit identifies itself in the User-Agent; we mirror that so requests look like
-    // an in-flight IDE rather than an unknown client.
-    private const string UserAgent = "antigravity-cockpit/2.1";
+    // Google gates the quota summary by client: requests identifying as the older Cockpit
+    // extension ("antigravity-cockpit/2.1") receive a legacy shape with the "Gemini Models"
+    // group stripped, while the IDE's own User-Agent gets both groups (gemini-weekly /
+    // gemini-5h + 3p-*). This mirrors the IDE's format —
+    // `${antigravity|jetski}/${ideVersion} ${os.platform()}/${os.release()}` from its
+    // cloudCode service — with the OS part built from the running system.
+    // Verified live on 06/11/2026: cockpit UA → only "Claude and GPT models";
+    // IDE UA → "Gemini Models" + "Claude and GPT models".
+    private const string IdeClientName = "antigravity";
+    private const string IdeVersion = "2.6.0";
+
+    internal static string UserAgent => $"{IdeClientName}/{IdeVersion} {OsPlatform()}/{OsRelease()}";
+
+    private static string OsPlatform() =>
+        Environment.OSVersion.Platform == PlatformID.Win32NT ? "Windows"
+        : OperatingSystem.IsMacOS() ? "Darwin" : "Linux";
+
+    private static string OsRelease()
+    {
+        var v = Environment.OSVersion.Version;
+        return $"{v.Major}.{v.Minor}.{v.Build}";
+    }
 
     private static readonly HttpClient HttpClient = new();
 
