@@ -194,7 +194,7 @@
                 <TextBox Text="{Binding ClaudeAccountsText, Mode=TwoWay}"
                          AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="60" />
                 <TextBlock Classes="secondary" FontSize="11" Margin="0,0,0,6" TextWrapping="Wrap"
-                           Text="One per line: folder=label, e.g. ~/.claude=webcoda and ~/.claude_personal=personal. Leave empty to read just ~/.claude. Takes effect after restarting Vibe Meter." />
+                           Text="Optional. One per line: folder=label, e.g. ~/.claude=work and ~/.claude_personal=personal. Leave empty to read only the default Claude folder, as before. Takes effect after restarting Vibe Meter." />
                 <TextBlock FontSize="11" Foreground="#FFB37C" Text="{Binding ClaudeAccountsStatusText}"
                            TextWrapping="Wrap" Margin="0,0,0,4"
                            IsVisible="{Binding ClaudeAccountsStatusText, Converter={StaticResource NonEmpty}}" />

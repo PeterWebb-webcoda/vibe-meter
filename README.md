@@ -176,8 +176,8 @@ VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=webcoda,~/.claude_personal=personal
 ```
 
 - **Use the same label for the same account on every machine.** The label is how the
-  companion app tells accounts apart, so the work account should be `webcoda` wherever it
-  is signed in, and the personal one `personal`.
+  companion app tells accounts apart, so in the example above the work account is `webcoda`
+  on every machine it is signed in on, and the personal one `personal`.
 - **Removing a folder does not retract it.** The collection API keeps each account's latest
   reading and only updates the accounts a snapshot mentions, so a folder you take off the
   list leaves its last reading on the server until it ages out (the tray apps stop showing

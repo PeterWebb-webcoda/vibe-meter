@@ -220,6 +220,10 @@ public sealed class ClaudeProvider : IUsageProvider
         // 1. Not installed / no local state at all?
         if (!_auth.IsConfigured)
         {
+            // Signed out (or never signed in): the account we last saw is gone, so this
+            // not-configured reading must not be filed under its key.
+            _lastAccountKey = null;
+
             // A named folder is not "Claude on this PC": the user listed it, so say which one
             // is empty and how to sign THAT folder in.
             return NotConfigured(Folder.IsDefault
