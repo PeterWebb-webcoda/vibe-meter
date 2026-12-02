@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 
 namespace VibeMeter.Core;
 
@@ -149,6 +150,46 @@ public sealed class ProviderUsage
     /// the provider; never shown on a card.
     /// </remarks>
     public string? AccountKey { get; init; }
+
+    /// <summary>
+    /// The account label configured for the provider INSTANCE that produced these figures —
+    /// for Claude, the label given to the folder it read — or null when the instance carries
+    /// none, in which case the host's machine-wide account-label settings decide as before.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Stamped on EVERY usage such an instance returns, including NotConfigured and Error,
+    /// so that a host can always tell which of two same-id cards or documents a reading
+    /// belongs to, and so that a failure is reported (and retracted) under the account that
+    /// failed rather than under the machine's label.
+    /// </para>
+    /// <para>
+    /// Not serialised as such: the snapshot mapper decides whether and how it reaches the
+    /// wire. Valid by construction when set by a provider (see
+    /// <see cref="VibeMeter.Core.AccountLabel.IsValid"/>); a consumer that cannot trust its
+    /// source should validate it anyway.
+    /// </para>
+    /// </remarks>
+    public string? AccountLabel { get; init; }
+
+    private string? _instanceKey;
+
+    /// <summary>
+    /// The <see cref="IUsageProvider.InstanceKey"/> of the provider instance that produced
+    /// these figures. Never null: when no instance key was set it falls back to
+    /// <see cref="ProviderId"/>, which is what every single-instance provider's key is.
+    /// </summary>
+    /// <remarks>
+    /// Several usages in one cycle can share a <see cref="ProviderId"/> (two Claude folders);
+    /// this is what keeps them apart in per-card and per-account state. It is a local,
+    /// process-scoped key and never published.
+    /// </remarks>
+    [AllowNull]
+    public string InstanceKey
+    {
+        get => _instanceKey ?? ProviderId;
+        init => _instanceKey = string.IsNullOrWhiteSpace(value) ? null : value;
+    }
 
     /// <summary>Convenience factory for a "not yet implemented / coming soon" provider.</summary>
     public static ProviderUsage ComingSoon(string id, string displayName, string note) => new()

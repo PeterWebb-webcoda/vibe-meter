@@ -77,7 +77,7 @@ public partial class MainWindow : Window
         if (sender is not Control { DataContext: ProviderViewModel vm }) return;
 
         var message =
-            $"[{vm.DisplayName}] {vm.ErrorMessage}\n\n" +
+            $"[{vm.Title}] {vm.ErrorMessage}\n\n" +
             $"Logged to: {ErrorLog.LogPath}";
         try
         {

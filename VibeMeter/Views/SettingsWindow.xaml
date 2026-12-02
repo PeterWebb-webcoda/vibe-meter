@@ -155,6 +155,20 @@
 
             <Border Height="1" Background="#38FFFFFF" Margin="0,12"/>
 
+            <!-- Claude Code folders: several Claude sign-ins on one machine, one card each.
+                 Outside the Publish block because it decides the local cards too. Read once
+                 at startup, so the help text says a change needs a restart. -->
+            <TextBlock Text="Claude Code folders" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,4"/>
+            <TextBox Text="{Binding ClaudeAccountsText, UpdateSourceTrigger=PropertyChanged}"
+                     AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="60"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+            <TextBlock Text="One per line: folder=label, e.g. ~/.claude=webcoda and ~/.claude_personal=personal. Leave empty to read just ~/.claude. Takes effect after restarting Vibe Meter."
+                       FontSize="11" Foreground="#B0B0C0" Margin="0,0,0,6" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding ClaudeAccountsStatusText}" FontSize="11" Foreground="#FFB37C"
+                       TextWrapping="Wrap" Margin="0,0,0,4"/>
+
+            <Border Height="1" Background="#38FFFFFF" Margin="0,12"/>
+
             <!-- Publishing to the collection API. Off by default: this is the only
                  setting that sends anything off the machine. -->
             <TextBlock Text="Publish usage" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,4"/>

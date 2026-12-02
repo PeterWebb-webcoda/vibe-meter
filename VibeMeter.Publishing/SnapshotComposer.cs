@@ -5,19 +5,41 @@ namespace VibeMeter.Publishing;
 /// <summary>
 /// Everything one cycle produces before anything goes near the collection API:
 /// the raw provider reports, the freshness verdict, the publish timestamp and
-/// the mapped snapshot. Produced by <see cref="SnapshotComposer"/>, consumed by
+/// the mapped snapshot documents. Produced by <see cref="SnapshotComposer"/>, consumed by
 /// <see cref="SnapshotPublishCycle"/> (to publish) and by the agent's --dry-run
 /// path (to print).
 /// </summary>
 /// <param name="Collected">Every provider's report this cycle, in the order the host collected them.</param>
 /// <param name="Freshness">The freshness gate's split of <paramref name="Collected"/>.</param>
-/// <param name="ObservedAt">The publish timestamp stamped on the mapped snapshot.</param>
-/// <param name="Mapped">The snapshot document exactly as it would hit the wire.</param>
+/// <param name="ObservedAt">The publish timestamp stamped on every mapped document.</param>
+/// <param name="Documents">
+/// The snapshot documents exactly as they would hit the wire, never empty: the primary
+/// (every provider's first report) first, then one per further account of a provider that
+/// reported several (see <see cref="SnapshotMapper.MapDocuments"/>). A machine with one
+/// account per provider — every machine before Claude folder lists — has exactly one.
+/// </param>
 public sealed record CycleCollection(
     IReadOnlyList<ProviderUsage> Collected,
     FreshnessGateResult Freshness,
     DateTimeOffset ObservedAt,
-    MappedSnapshot Mapped);
+    IReadOnlyList<MappedSnapshot> Documents)
+{
+    /// <summary>
+    /// A cycle with exactly one document — the shape every cycle had before a machine could
+    /// report several accounts of one provider.
+    /// </summary>
+    public CycleCollection(
+        IReadOnlyList<ProviderUsage> collected,
+        FreshnessGateResult freshness,
+        DateTimeOffset observedAt,
+        MappedSnapshot mapped)
+        : this(collected, freshness, observedAt, [mapped])
+    {
+    }
+
+    /// <summary>The primary document: every provider's first report this cycle.</summary>
+    public MappedSnapshot Mapped => Documents[0];
+}
 
 /// <summary>
 /// The freshness-and-mapping half of a cycle — the half that touches neither
@@ -72,10 +94,10 @@ public sealed class SnapshotComposer
         // Always UTC with zero offset - the API rejects any other offset.
         var observedAt = DateTimeOffset.UtcNow;
 
-        MappedSnapshot mapped;
+        IReadOnlyList<MappedSnapshot> documents;
         try
         {
-            mapped = _mapper.Map(freshness.Publishable, observedAt);
+            documents = _mapper.MapDocuments(freshness.Publishable, observedAt);
         }
         catch (OperationCanceledException)
         {
@@ -87,6 +109,6 @@ public sealed class SnapshotComposer
             return null;
         }
 
-        return new CycleCollection(collected, freshness, observedAt, mapped);
+        return new CycleCollection(collected, freshness, observedAt, documents);
     }
 }

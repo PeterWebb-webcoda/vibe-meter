@@ -49,7 +49,15 @@ public partial class MainViewModel : ObservableObject
     /// the error log gets one line per change rather than one per minute. See
     /// <see cref="ProviderUsage.SourceDiagnostic"/> for why that line has to exist at all.
     /// </summary>
-    private readonly VibeMeter.Publishing.SourceDiagnosticTracker _sourceDiagnostics = new();
+    /// <remarks>
+    /// One tracker PER CARD, keyed by <see cref="ProviderViewModel.Key"/>. Two Claude folders
+    /// report under the same provider id, and a single tracker keyed by that id would see
+    /// each folder's situation overwrite the other's — logging a "change" on every cycle in
+    /// which only one of them was on a fallback. Built once in the constructor and only read
+    /// afterwards.
+    /// </remarks>
+    private readonly Dictionary<string, VibeMeter.Publishing.SourceDiagnosticTracker> _sourceDiagnostics =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public ObservableCollection<ProviderViewModel> Providers { get; } = new();
 
@@ -97,8 +105,12 @@ public partial class MainViewModel : ObservableObject
     /// registry that knows nothing about this host's accounts — which would
     /// publish "not configured" for an account sitting in settings.json.
     /// </summary>
+    /// <remarks>
+    /// The Claude Code folders come from the same settings file, through the same
+    /// <see cref="ProviderRegistry.FromSettings"/> both tray apps use.
+    /// </remarks>
     private MainViewModel(SettingsService settingsService)
-        : this(new ProviderRegistry(new SettingsGoogleAccountSource(settingsService)), settingsService) { }
+        : this(ProviderRegistry.FromSettings(settingsService), settingsService) { }
 
     public MainViewModel(ProviderRegistry registry, SettingsService settingsService)
     {
@@ -118,7 +130,18 @@ public partial class MainViewModel : ObservableObject
 
         foreach (var provider in _registry.Providers)
         {
-            Providers.Add(new ProviderViewModel(provider));
+            var card = new ProviderViewModel(provider);
+            Providers.Add(card);
+            _sourceDiagnostics[card.Key] = new VibeMeter.Publishing.SourceDiagnosticTracker();
+        }
+
+        // A card names its account only when its provider has more than one card. A single
+        // configured Claude folder keeps the plain "Claude Code" title: its label still
+        // goes out with every reading, but there is nothing on screen to tell it apart from.
+        foreach (var card in Providers)
+        {
+            card.ShowAccountLabel = card.AccountLabel is not null
+                && Providers.Count(other => other.Id == card.Id) > 1;
         }
     }
 
@@ -132,7 +155,9 @@ public partial class MainViewModel : ObservableObject
         IsLoading = true;
         StatusMessage = "Refreshing...";
 
-        var enabled = Providers.Where(p => _settings.IsProviderEnabled(p.Id)).ToList();
+        // By instance key, not provider id: each Claude folder has its own toggle, and the
+        // first keeps "claude", the key every existing settings file already uses.
+        var enabled = Providers.Where(p => _settings.IsProviderEnabled(p.Key)).ToList();
 
         // Fetch every enabled provider in parallel; marshal results back to the UI thread.
         // Each task also RETURNS its report, so the refresh has the whole cycle's readings
@@ -142,8 +167,9 @@ public partial class MainViewModel : ObservableObject
         // whose order varied with fetch timing would read as new figures every single cycle.
         var tasks = enabled.Select(async card =>
         {
-            var provider = _registry.Get(card.Id);
-            if (provider is null) return (ProviderUsage?)null;
+            // The card's OWN provider instance. A lookup by provider id would hand both
+            // Claude cards the first folder's provider, and the second would never be read.
+            var provider = card.Provider;
 
             ProviderUsage usage;
             try
@@ -152,27 +178,33 @@ public partial class MainViewModel : ObservableObject
             }
             catch (Exception ex)
             {
+                // Stamped with the instance's label and key like any reading it returns, so
+                // publishing files a thrown fetch under the right account.
                 usage = new ProviderUsage
                 {
                     ProviderId = provider.Id,
                     DisplayName = provider.DisplayName,
+                    AccountLabel = provider.AccountLabel,
+                    InstanceKey = provider.InstanceKey,
+                    AccountKey = provider.AccountKey,
                     State = ProviderState.Error,
                     ErrorMessage = ex.Message
                 };
             }
 
             // Persist any error to the log file (both thrown and Error-state results).
+            // Tagged with the card's key and title, so two Claude folders' lines differ.
             if (usage.State == ProviderState.Error)
             {
-                ErrorLog.Write(provider.Id, provider.DisplayName, usage.ErrorMessage);
+                ErrorLog.Write(card.Key, card.Title, usage.ErrorMessage);
             }
 
             // A successful reading that came from a FALLBACK source is not an error — the
             // card is right — but a preferred source failing on every cycle is a fault, and
             // this is the only place the tray can say so. Once per change, never per cycle.
-            if (_sourceDiagnostics.NoteChange(usage) is { } sourceNote)
+            if (_sourceDiagnostics[card.Key].NoteChange(usage) is { } sourceNote)
             {
-                ErrorLog.Write(provider.Id, provider.DisplayName, sourceNote);
+                ErrorLog.Write(card.Key, card.Title, sourceNote);
             }
 
             _uiContext?.Send(_ => card.Apply(usage), null);
@@ -317,6 +349,21 @@ public partial class MainViewModel : ObservableObject
     public void SaveSettings() => PersistSettings();
 
     /// <summary>
+    /// Re-reads the settings file after another writer — the settings window — has saved
+    /// fields this view model only reads, chiefly the per-card enable toggles. Without it a
+    /// card unticked in Settings kept being fetched and published until the next restart,
+    /// so the documented way to retract an account did nothing. A failed read keeps the
+    /// snapshot it has.
+    /// </summary>
+    public void ReloadSettings()
+    {
+        if (_settingsService.TryLoad(out var settings))
+        {
+            _settings = settings;
+        }
+    }
+
+    /// <summary>
     /// Writes this view model's own fields, plus an optional extra mutation, without
     /// discarding anything another part of the app has written.
     /// </summary>
@@ -387,8 +434,7 @@ public partial class MainViewModel : ObservableObject
             _remoteAccountsHandler = accounts => OnUiThread(() =>
             {
                 if (!ReferenceEquals(_publishHost, host)) return;
-                _remoteAccounts = accounts;
-                RenderRemoteAccounts();
+                ApplyRemoteAccounts(accounts);
             });
             host.RemoteAccountsChanged += _remoteAccountsHandler;
         }
@@ -430,15 +476,66 @@ public partial class MainViewModel : ObservableObject
         _publishHost.Publish(VibeMeter.Publishing.ProviderRoster.IncludingDisabled(reported, _registry.Providers));
     }
 
+    /// <summary>
+    /// Takes a new read-back of other machines' accounts and redraws their cards. Must be
+    /// called on the UI thread; the publish host's handler marshals to it first.
+    /// </summary>
+    internal void ApplyRemoteAccounts(IReadOnlyList<VibeMeter.Publishing.RemoteAccount> accounts)
+    {
+        _remoteAccounts = accounts ?? [];
+        RenderRemoteAccounts();
+    }
+
     /// <summary>Redraws every provider's other-machine cards from <see cref="_remoteAccounts"/>.</summary>
+    /// <remarks>
+    /// <para>
+    /// A provider's other-machine cards go under its LAST local card only, so with two
+    /// Claude folders they sit after the whole local Claude group instead of being drawn
+    /// twice, once under each. Every other card of that provider is given none.
+    /// </para>
+    /// <para>
+    /// An account carrying the label of one of this machine's own cards is never drawn as
+    /// "from another machine": it is this machine's own reading, read back. Publishing's
+    /// read-back already leaves those out; this is the same rule applied where it is
+    /// drawn, so a stale read-back from before a folder was added cannot duplicate a card.
+    /// </para>
+    /// </remarks>
     private void RenderRemoteAccounts()
     {
         var now = DateTimeOffset.UtcNow;
+
+        var localLabels = Providers
+            .Where(card => card.AccountLabel is not null)
+            .Select(card => (card.Id, Label: card.AccountLabel!))
+            .ToHashSet();
+        var remote = _remoteAccounts
+            .Where(account => !localLabels.Contains((account.ProviderId, account.AccountLabel)))
+            .ToList();
+
+        var lastCardOfProvider = Providers
+            .GroupBy(card => card.Id)
+            .Select(group => group.Last())
+            .ToHashSet();
+
         foreach (var card in Providers)
         {
-            card.ShowRemoteAccounts(_remoteAccounts, now);
+            card.ShowRemoteAccounts(lastCardOfProvider.Contains(card) ? remote : [], now);
         }
     }
+
+    /// <summary>
+    /// The Claude Code folders the running cards were built from, in card order, or empty
+    /// when the app reads just the default folder. Lets the settings window tell whether an
+    /// edited folder list differs from what is running, and so needs a restart.
+    /// </summary>
+    internal IReadOnlyList<VibeMeter.Providers.Claude.ClaudeAccountSpec> RunningClaudeAccounts =>
+        Providers
+            .Select(card => card.Provider)
+            .OfType<VibeMeter.Providers.Claude.ClaudeProvider>()
+            .Where(provider => provider.AccountLabel is not null)
+            .Select(provider => new VibeMeter.Providers.Claude.ClaudeAccountSpec(
+                provider.Folder.ConfigDir, provider.AccountLabel!))
+            .ToList();
 
     private void OnUiThread(Action action)
     {

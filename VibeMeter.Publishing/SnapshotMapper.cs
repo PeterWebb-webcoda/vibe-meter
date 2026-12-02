@@ -122,6 +122,135 @@ public sealed partial class SnapshotMapper
     }
 
     /// <summary>
+    /// Maps a cycle's provider results onto one or more wire documents, so that a machine
+    /// reporting SEVERAL accounts of one provider (two Claude folders) can publish every one
+    /// of them. Every document carries the same <paramref name="observedAt"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Why more than one document.</b> The collection API requires the provider ids in a
+    /// document to be unique, yet stores the latest state per (user, provider, account) and
+    /// upserts only the accounts a document mentions. So the k-th report of a provider id
+    /// goes into document k: document 0 — the primary — holds every provider's first report,
+    /// exactly what <see cref="Map"/> would publish, and each further document holds the next
+    /// account of whichever providers have one. With no repeated provider id this returns a
+    /// single document byte-identical to <see cref="Map"/>'s, so a machine with one account
+    /// per provider publishes exactly what it did before.
+    /// </para>
+    /// <para>
+    /// <b>An extra report must name its own account.</b> A further report (k &gt;= 1) with no
+    /// valid label of its own would land on the provider's unlabelled account, or on the
+    /// machine label's account — the primary's — and overwrite it; one whose label repeats an
+    /// earlier report's of the same provider would overwrite that account the same way. Both
+    /// are dropped with a warning rather than published.
+    /// </para>
+    /// <para>
+    /// Reports are partitioned by the SAME sanitised id the wire carries, so two ids that
+    /// only differ in casing or stray characters count as one provider here, as they would on
+    /// the server. A report with no usable id at all is never treated as a repeat; it stays in
+    /// the primary document, where <see cref="Map"/> gives it a positional fallback id.
+    /// Document 0 is always returned, even when empty, so a host keeps today's "nothing to
+    /// publish" handling; a further document is produced only when it holds a report.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<MappedSnapshot> MapDocuments(IReadOnlyList<ProviderUsage> usages, DateTimeOffset observedAt)
+    {
+        ArgumentNullException.ThrowIfNull(usages);
+
+        var partitions = new List<List<ProviderUsage>> { new() };
+        var partitionWarnings = new List<string>();
+
+        // Per sanitised provider id: how many reports have been placed, and the labels
+        // they publish under (null counts as a label here: the unlabelled account).
+        var placedLabels = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
+
+        foreach (var usage in usages)
+        {
+            if (usage is null)
+            {
+                continue;
+            }
+
+            var providerId = SanitiseIdentifier(usage.ProviderId, "");
+            if (providerId.Length == 0 || string.IsNullOrWhiteSpace(usage.ProviderId))
+            {
+                partitions[0].Add(usage);
+                continue;
+            }
+
+            var label = LabelFor(usage, providerId);
+            if (!placedLabels.TryGetValue(providerId, out var labels))
+            {
+                placedLabels[providerId] = [label];
+                partitions[0].Add(usage);
+                continue;
+            }
+
+            if (!AccountLabels.IsValid(usage.AccountLabel))
+            {
+                partitionWarnings.Add(
+                    $"A further report for provider '{providerId}' carries no account label of its own; dropping it, " +
+                    "because publishing it would overwrite the account of the provider's first report.");
+                continue;
+            }
+
+            if (labels.Contains(label))
+            {
+                partitionWarnings.Add(
+                    $"Two reports for provider '{providerId}' both publish under account label '{label}'; " +
+                    "keeping the first and dropping the rest, because they would overwrite each other's account.");
+                continue;
+            }
+
+            var index = labels.Count;
+            labels.Add(label);
+            if (index == partitions.Count)
+            {
+                partitions.Add([]);
+            }
+
+            partitions[index].Add(usage);
+        }
+
+        var documents = new List<MappedSnapshot>(partitions.Count);
+        for (var index = 0; index < partitions.Count; index++)
+        {
+            var mapped = Map(partitions[index], observedAt);
+            if (index == 0 && partitionWarnings.Count > 0)
+            {
+                // Attached to the primary document, which always exists, so the host logs them
+                // with everything else this cycle's mapping had to say.
+                mapped = mapped with { Warnings = [.. partitionWarnings, .. mapped.Warnings] };
+            }
+
+            documents.Add(mapped);
+        }
+
+        return documents;
+    }
+
+    /// <summary>
+    /// The account label a report is published under: the label of the provider INSTANCE
+    /// that produced it (<see cref="ProviderUsage.AccountLabel"/> — each folder of a Claude
+    /// folder list), when that is a valid label, otherwise this machine's configured label
+    /// for the provider (<see cref="AccountLabels.For"/>), otherwise null.
+    /// </summary>
+    /// <remarks>
+    /// The instance label wins because it is the more specific statement: a machine that
+    /// reads two Claude folders publishes two accounts, and the one machine-wide label could
+    /// only ever name one of them. Public so a host that reports on the mapping (the agent's
+    /// dry-run) matches a report to its published entry by the same rule.
+    /// </remarks>
+    public string? LabelFor(ProviderUsage usage)
+    {
+        ArgumentNullException.ThrowIfNull(usage);
+        return LabelFor(usage, SanitiseIdentifier(usage.ProviderId, ""));
+    }
+
+    private string? LabelFor(ProviderUsage usage, string providerId) =>
+        AccountLabels.IsValid(usage.AccountLabel) ? usage.AccountLabel : _accountLabels.For(providerId);
+
+    /// <summary>
     /// Decides the (accountLabel, accountKey) pair for one provider. Both are null — and so
     /// absent from the JSON — unless a label is configured for the provider: the key is
     /// never sent on its own. The key is the provider's own, or failing that one derived
@@ -134,7 +263,16 @@ public sealed partial class SnapshotMapper
         string? strippedEmail,
         List<string> warnings)
     {
-        var label = _accountLabels.For(providerId);
+        if (usage.AccountLabel is not null && !AccountLabels.IsValid(usage.AccountLabel))
+        {
+            // Never quote the value: a provider bug could have put a folder path or an
+            // address here, and neither belongs in a log that may be shared.
+            warnings.Add(
+                $"Provider '{providerId}' reported an invalid account label; publishing it under " +
+                "this machine's configured label instead.");
+        }
+
+        var label = LabelFor(usage, providerId);
         if (label is null)
         {
             return (null, null);

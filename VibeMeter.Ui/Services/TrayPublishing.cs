@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using VibeMeter.Providers.Claude;
 using VibeMeter.Ui.Models;
 using VibeMeter.Publishing;
 
@@ -58,10 +61,18 @@ internal static class TrayPublishing
     /// ask; today that is both tray apps (Windows WPF and Linux Avalonia). The headless
     /// agent has no window and never asks.
     /// </param>
+    /// <param name="runningClaudeAccounts">
+    /// The Claude Code folders the running cards were built from. Folder edits take effect
+    /// only after a restart, while publishing restarts on every save, so the labels this host
+    /// publishes under and hides from the read-back must come from the cards actually
+    /// running, not from a list saved a moment ago. Null reads them from
+    /// <paramref name="settings"/>.
+    /// </param>
     public static DesktopPublishHost? TryStart(
         SettingsData settings,
         Action<string> notifySignIn,
-        bool readRemoteAccounts = false) =>
+        bool readRemoteAccounts = false,
+        IReadOnlyList<ClaudeAccountSpec>? runningClaudeAccounts = null) =>
         DesktopPublishHost.TryCreate(
             new DesktopPublishSettings(
                 settings.PublishEnabled,
@@ -69,7 +80,7 @@ internal static class TrayPublishing
                 settings.PublishClientId,
                 settings.PublishTenantId,
                 settings.PublishScope,
-                AccountLabelsFrom(settings)),
+                AccountLabelsFrom(settings, runningClaudeAccounts)),
             QueueDirectory,
             TokenCacheDirectory,
             ErrorLogPublishLog.Instance,
@@ -77,6 +88,23 @@ internal static class TrayPublishing
             readRemoteAccounts: readRemoteAccounts);
 
     /// <summary>The account labels the saved settings ask for.</summary>
-    public static AccountLabels AccountLabelsFrom(SettingsData settings) =>
-        AccountLabels.Create(settings.PublishAccountLabel, settings.PublishAccountLabelOverrides);
+    /// <remarks>
+    /// When Claude Code folders are configured, their labels are folded in as this
+    /// machine's own labels for <c>claude</c>: each Claude reading already carries its
+    /// folder's label, and the read-back of other machines' accounts must not show any of
+    /// them as "from another machine". With no folders configured this is exactly the
+    /// machine label plus overrides, as before.
+    /// </remarks>
+    public static AccountLabels AccountLabelsFrom(
+        SettingsData settings,
+        IReadOnlyList<ClaudeAccountSpec>? runningClaudeAccounts = null)
+    {
+        var labels = AccountLabels.Create(settings.PublishAccountLabel, settings.PublishAccountLabelOverrides);
+
+        // Warnings are not repeated here: ProviderRegistry.FromSettings logs them once at startup.
+        var claudeAccounts = runningClaudeAccounts ?? settings.ResolveClaudeAccounts(out _);
+        return claudeAccounts.Count == 0
+            ? labels
+            : labels.WithProviderLabels(ClaudeProvider.ProviderId, claudeAccounts.Select(account => account.Label));
+    }
 }

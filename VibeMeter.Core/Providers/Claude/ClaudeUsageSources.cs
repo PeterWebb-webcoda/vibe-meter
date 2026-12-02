@@ -144,9 +144,6 @@ internal sealed record ClaudeUsageSnapshot(
 /// </remarks>
 internal static class ClaudeUsageSources
 {
-    private static readonly string HomePath =
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
     private const string CliSourceLabel = "Claude Code CLI cache";
     private const string DesktopSourceLabel = "Claude desktop app history";
     internal const string LiveSourceLabel = "Anthropic usage API";
@@ -185,31 +182,15 @@ internal static class ClaudeUsageSources
     internal static readonly TimeSpan UnsampledSourceAllowance = TimeSpan.FromHours(6);
 
     /// <summary>
-    /// Every path we look in, in preference order — used both for reading and for telling
-    /// the user where we looked when nothing was found.
+    /// Every path a folder's reading may come from, in preference order — for telling the
+    /// user where we looked when nothing was found. The desktop history is listed only for a
+    /// folder that uses it unconditionally (the default one); a named folder uses it only on
+    /// an organisation match, and saying we "looked" there would suggest otherwise.
     /// </summary>
-    public static IReadOnlyList<string> CandidatePaths => new[] { CliCachePath, DesktopHistoryPath };
-
-    /// <summary>
-    /// Resolves a file inside the Claude config directory, honouring <c>CLAUDE_CONFIG_DIR</c>
-    /// — which relocates the whole <c>~/.claude</c> tree for users who keep it off the
-    /// profile drive.
-    /// </summary>
-    /// <remarks>
-    /// One helper rather than one rule per file. The usage cache and the OAuth credential
-    /// live side by side in that directory, so they must relocate together; two independent
-    /// copies of this rule would eventually disagree.
-    /// </remarks>
-    internal static string ConfigFile(string fileName)
-    {
-        var configDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        return string.IsNullOrWhiteSpace(configDir)
-            ? Path.Combine(HomePath, ".claude", fileName)
-            : Path.Combine(configDir.Trim(), fileName);
-    }
-
-    /// <summary>The CLI's usage cache.</summary>
-    public static string CliCachePath => ConfigFile("usage_cache.json");
+    internal static IReadOnlyList<string> CandidatePathsFor(ClaudeConfigFolder folder) =>
+        folder.DesktopHistoryRequiresOrgMatch
+            ? new[] { folder.CliCachePath }
+            : new[] { folder.CliCachePath, folder.DesktopHistoryPath };
 
     /// <summary>
     /// The desktop app's sampled plan-usage history.
@@ -225,28 +206,37 @@ internal static class ClaudeUsageSources
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "Claude", "plan-usage-history.json");
 
-    /// <summary>True when at least one usage source exists on disk.</summary>
-    public static bool AnyExists() => CandidatePaths.Any(File.Exists);
-
     /// <summary>
-    /// Reads every available source and returns the best snapshot, or null when no source
-    /// exists or none could be parsed.
+    /// Merges an already-fetched live reading with whatever one folder's local files hold.
+    /// The live reading outranks both files and so wins whenever it is present; pass null
+    /// when there was no credential, the credential had lapsed, or the call did not succeed,
+    /// and the selection falls back to exactly what it chose before this source existed.
     /// </summary>
-    public static Task<ClaudeUsageSnapshot?> ReadBestAsync() =>
-        ReadBestAsync(live: null);
-
-    /// <summary>
-    /// Merges an already-fetched live reading with whatever the local files hold. The live
-    /// reading outranks both files and so wins whenever it is present; pass null when there
-    /// was no credential, the credential had lapsed, or the call did not succeed, and the
-    /// selection falls back to exactly what it chose before this source existed.
-    /// </summary>
+    /// <param name="organizationUuid">
+    /// The organisation the folder's <c>.claude.json</c> names. Consulted only for a folder
+    /// whose desktop-history use depends on it
+    /// (<see cref="ClaudeConfigFolder.DesktopHistoryRequiresOrgMatch"/>): the history is then
+    /// used only when its latest sample was taken under this organisation, and not at all
+    /// when this is null.
+    /// </param>
     /// <remarks>
     /// The fetch itself belongs to the provider, which owns the credential and the
     /// user-facing wording for a lapsed sign-in. This class stays a merger of readings.
     /// </remarks>
-    public static Task<ClaudeUsageSnapshot?> ReadBestAsync(ClaudeUsageSnapshot? live) =>
-        ReadBestAsync(live, CliCachePath, DesktopHistoryPath);
+    internal static Task<ClaudeUsageSnapshot?> ReadBestAsync(
+        ClaudeUsageSnapshot? live,
+        ClaudeConfigFolder folder,
+        string? organizationUuid)
+    {
+        if (!folder.DesktopHistoryRequiresOrgMatch)
+            return ReadBestAsync(live, folder.CliCachePath, folder.DesktopHistoryPath);
+
+        // No organisation of our own means nothing to match the machine-wide history
+        // against, so it cannot be shown as this folder's: it may be anyone's.
+        return string.IsNullOrWhiteSpace(organizationUuid)
+            ? ReadBestAsync(live, folder.CliCachePath, desktopHistoryPath: null)
+            : ReadBestAsync(live, folder.CliCachePath, folder.DesktopHistoryPath, organizationUuid.Trim());
+    }
 
     /// <summary>
     /// Reads a named pair of files rather than the ones this machine happens to have.
@@ -263,10 +253,22 @@ internal static class ClaudeUsageSources
     /// <summary>
     /// The full selection: an optional live reading plus a named pair of files.
     /// </summary>
+    internal static Task<ClaudeUsageSnapshot?> ReadBestAsync(
+        ClaudeUsageSnapshot? live,
+        string? cliCachePath,
+        string? desktopHistoryPath) =>
+        ReadBestAsync(live, cliCachePath, desktopHistoryPath, requiredDesktopOrganization: null);
+
+    /// <summary>
+    /// The full selection, with the desktop history accepted only when its latest sample was
+    /// taken under <paramref name="requiredDesktopOrganization"/> (compared ignoring case);
+    /// null accepts any organisation, as the default folder always has.
+    /// </summary>
     internal static async Task<ClaudeUsageSnapshot?> ReadBestAsync(
         ClaudeUsageSnapshot? live,
         string? cliCachePath,
-        string? desktopHistoryPath)
+        string? desktopHistoryPath,
+        string? requiredDesktopOrganization)
     {
         var snapshots = new List<ClaudeUsageSnapshot>();
 
@@ -274,7 +276,8 @@ internal static class ClaudeUsageSources
             snapshots.Add(live);
         if (cliCachePath is not null && await ReadCliCacheAsync(cliCachePath) is { } cli)
             snapshots.Add(cli);
-        if (desktopHistoryPath is not null && await ReadDesktopHistoryAsync(desktopHistoryPath) is { } desktop)
+        if (desktopHistoryPath is not null
+            && await ReadDesktopHistoryAsync(desktopHistoryPath, requiredDesktopOrganization) is { } desktop)
             snapshots.Add(desktop);
 
         return Merge(snapshots);
@@ -430,7 +433,7 @@ internal static class ClaudeUsageSources
 
     // --- Source 2: the desktop app's sampled history -------------------------------------
 
-    private static async Task<ClaudeUsageSnapshot?> ReadDesktopHistoryAsync(string path)
+    private static async Task<ClaudeUsageSnapshot?> ReadDesktopHistoryAsync(string path, string? requiredOrganization)
     {
         if (!File.Exists(path)) return null;
 
@@ -451,6 +454,16 @@ internal static class ClaudeUsageSources
         var ordered = samples.OrderBy(s => s.TimestampMs).ToList();
         var latest = ordered[^1];
         if (latest.Usage is null) return null;
+
+        // The history is machine-wide: it records whichever account the desktop app is signed
+        // in to. A named folder may use it only when that account is its own, judged by the
+        // organisation the latest sample was taken under — the same field the filter below
+        // already trusts to keep one account's samples apart from another's.
+        if (requiredOrganization is not null
+            && !string.Equals(latest.Org?.Trim(), requiredOrganization, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
 
         // Samples carry the organisation they were taken under. Keep only the current one,
         // otherwise a user who has switched orgs would get a reset derived from the wrong

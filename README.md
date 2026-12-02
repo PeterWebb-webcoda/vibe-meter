@@ -143,6 +143,49 @@ keys as Windows, in `~/.config/VibeMeter/settings.json`.
 (`OfflineQueue.MaxRejections`) before it is discarded, so do not leave a labelled syncer
 pointed at an old API for long. An unlabelled syncer works against either API version.
 
+### Several Claude accounts on one machine
+
+Claude Code keeps each sign-in in its own folder: `~/.claude` by default, and any other
+folder you start it with through `CLAUDE_CONFIG_DIR` (e.g. `~/.claude_personal`). List
+each folder with the label its account publishes under, and Vibe Meter reads all of them:
+one card per folder (`Claude Code · Webcoda`, `Claude Code · Personal`), each with its own
+on/off toggle, published as its own account.
+
+The list is `folder=label` entries, one per line (commas and semicolons also separate
+entries). A leading `~` and environment variables are expanded, the label follows the rules
+above, and an entry that is invalid, or repeats a folder or a label, is skipped with a
+warning — never fatal. Leave the list empty for today's behaviour: one card for
+`CLAUDE_CONFIG_DIR` or `~/.claude`, labelled by the machine's account label. A non-empty list
+**replaces** that default folder, so list `~/.claude` too if you still want it.
+
+**Tray apps (Windows and Linux).** Settings → **Claude Code folders**:
+
+```text
+~/.claude=webcoda
+~/.claude_personal=personal
+```
+
+It is saved as `ClaudeAccounts` in `settings.json` and takes effect after restarting
+Vibe Meter. The first folder keeps the existing Claude on/off toggle; each further one gets
+its own.
+
+**Headless agent.** Set `VIBEMETER_CLAUDE_ACCOUNTS` in the same place as the other variables:
+
+```ini
+VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=webcoda,~/.claude_personal=personal
+```
+
+- **Use the same label for the same account on every machine.** The label is how the
+  companion app tells accounts apart, so the work account should be `webcoda` wherever it
+  is signed in, and the personal one `personal`.
+- **Removing a folder does not retract it.** The collection API keeps each account's latest
+  reading and only updates the accounts a snapshot mentions, so a folder you take off the
+  list leaves its last reading on the server until it ages out (the tray apps stop showing
+  another machine's reading after 24 hours). To have it shown as switched off instead,
+  untick its card in Settings → Providers and let one refresh publish before removing it.
+- Other machines' Claude accounts are drawn once, after the whole local Claude group, and
+  none of this machine's own Claude labels is ever shown as "from another machine".
+
 ### Other machines' accounts in the tray apps
 
 When publishing is switched on and configured, the tray app (Windows, and the Linux

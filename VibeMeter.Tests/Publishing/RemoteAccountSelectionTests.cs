@@ -26,6 +26,45 @@ public sealed class RemoteAccountSelectionTests
     }
 
     [Fact]
+    public void EveryLocalClaudeFolderLabel_IsHidden_AndOnlyAnotherMachinesAccountIsShown()
+    {
+        // A machine reading two Claude folders shows both as local cards; neither may come
+        // back from the read-back as a "remote" card beside its own local one.
+        var local = LocalWork.WithProviderLabels("claude", ["webcoda", "personal"]);
+        var response = Response(Provider("claude", Account("webcoda"), Account("personal"), Account("laptop")));
+
+        var only = Assert.Single(RemoteAccountSelection.Select(response, local));
+
+        Assert.Equal("laptop", only.AccountLabel);
+    }
+
+    [Fact]
+    public void WithAClaudeFolderList_TheMachineLabelIsNoLongerTreatedAsLocalForClaude()
+    {
+        // The folder labels replace the machine label for Claude, so another machine's
+        // Claude account that happens to use it ("work" here) is shown, not hidden.
+        var local = LocalWork.WithProviderLabels("claude", ["webcoda", "personal"]);
+        var response = Response(Provider("claude", Account("work"), Account("personal")));
+
+        var only = Assert.Single(RemoteAccountSelection.Select(response, local));
+
+        Assert.Equal("work", only.AccountLabel);
+    }
+
+    [Fact]
+    public void ClaudeFolderLabels_WithNoMachineLabel_StillLetOtherAccountsShow()
+    {
+        // Today's "no local label, show nothing" rule is about not knowing which account is
+        // this machine's own. Folder labels say exactly that, machine label or not.
+        var local = AccountLabels.None.WithProviderLabels("claude", ["personal"]);
+        var response = Response(Provider("claude", Account("personal"), Account("work")));
+
+        var only = Assert.Single(RemoteAccountSelection.Select(response, local));
+
+        Assert.Equal("work", only.AccountLabel);
+    }
+
+    [Fact]
     public void AnUnlabelledAccount_IsNeverShown()
     {
         // It could be this machine's own pre-label reading.

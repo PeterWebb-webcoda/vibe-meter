@@ -57,8 +57,10 @@ public class App : Application
             _settingsService = settingsService;
 
             // Same wiring as the WPF App: the Google provider reads THIS host's
-            // configured accounts from the shared settings file.
-            var registry = new ProviderRegistry(new SettingsGoogleAccountSource(settingsService));
+            // configured accounts from the shared settings file, and there is one
+            // Claude provider per configured Claude Code folder (or the single
+            // default-folder one when none is configured).
+            var registry = ProviderRegistry.FromSettings(settingsService);
 
             // Constructed on the UI thread so MainViewModel captures the
             // Avalonia SynchronizationContext for marshalling card updates.
@@ -290,7 +292,11 @@ public class App : Application
         _publishHost?.Dispose();
         // This window draws other machines' accounts beside its own (read back from the
         // API after each publish), so it asks the host to fetch them, as the WPF App does.
-        _publishHost = TrayPublishing.TryStart(_settingsService.Load(), ShowSignInPrompt, readRemoteAccounts: true);
+        _publishHost = TrayPublishing.TryStart(
+            _settingsService.Load(),
+            ShowSignInPrompt,
+            readRemoteAccounts: true,
+            runningClaudeAccounts: _mainViewModel.RunningClaudeAccounts);
         _mainViewModel.UsePublishHost(_publishHost);
     }
 

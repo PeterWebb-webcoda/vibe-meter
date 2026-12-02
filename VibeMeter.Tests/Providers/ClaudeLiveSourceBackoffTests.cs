@@ -122,6 +122,51 @@ public sealed class ClaudeLiveSourceBackoffTests : IDisposable
         Assert.Null(backoff.PausedNote);
     }
 
+    [Fact]
+    public void A_success_whose_request_was_in_flight_when_another_folder_earned_a_429_leaves_that_pause_alone()
+    {
+        var gate = new ClaudeRateLimitGate();
+        var work = new ClaudeLiveSourceBackoff(gate);
+        var personal = new ClaudeLiveSourceBackoff(gate);
+
+        // Both folders send at once; the work folder's request trips the per-address rule
+        // while the personal folder's is still on its way back with a 200.
+        var personalAttempt = personal.BeginAttempt();
+        work.RecordRateLimited(T0, TimeSpan.FromMinutes(30), "HTTP 429");
+        personal.RecordSuccess(personalAttempt);
+
+        Assert.True(work.IsPaused(T0.AddMinutes(1)));
+        Assert.True(personal.IsPaused(T0.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void A_success_sent_after_the_429_was_recorded_clears_the_shared_pause()
+    {
+        var gate = new ClaudeRateLimitGate();
+        var work = new ClaudeLiveSourceBackoff(gate);
+        var personal = new ClaudeLiveSourceBackoff(gate);
+
+        work.RecordRateLimited(T0, TimeSpan.FromMinutes(30), "HTTP 429");
+        var personalAttempt = personal.BeginAttempt();
+        personal.RecordSuccess(personalAttempt);
+
+        Assert.False(work.IsPaused(T0.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void Another_folders_429_does_not_hide_this_folders_rejected_sign_in_note()
+    {
+        var gate = new ClaudeRateLimitGate();
+        var work = new ClaudeLiveSourceBackoff(gate);
+        var personal = new ClaudeLiveSourceBackoff(gate);
+
+        personal.RecordFailure(T0, "HTTP 401", note: "sign in again");
+        work.RecordRateLimited(T0.AddSeconds(5), TimeSpan.FromMinutes(60), "HTTP 429");
+
+        Assert.True(personal.IsPaused(T0.AddMinutes(30)));
+        Assert.Equal("sign in again", personal.PausedNote);
+    }
+
     // ---------------------------------------------------------- Retry-After parsing
 
     [Fact]

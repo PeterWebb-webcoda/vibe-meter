@@ -33,7 +33,13 @@ namespace VibeMeter.Publishing;
 /// </remarks>
 public sealed class SourceDiagnosticTracker
 {
-    private readonly Dictionary<string, string> _current = new(StringComparer.Ordinal);
+    /// <summary>
+    /// The diagnostic last noted per provider ACCOUNT: (provider id, the report's own account
+    /// label). Two Claude folders share the provider id <c>claude</c>; keyed by id alone, one
+    /// on its fallback and one on its preferred source would overwrite each other's state and
+    /// log a "fallback" and a "back on preferred source" line on every single cycle.
+    /// </summary>
+    private readonly Dictionary<(string ProviderId, string? AccountLabel), string> _current = [];
     private readonly object _gate = new();
 
     /// <summary>
@@ -53,11 +59,12 @@ public sealed class SourceDiagnosticTracker
 
         lock (_gate)
         {
-            _current.TryGetValue(usage.ProviderId, out var previous);
+            var key = (usage.ProviderId, usage.AccountLabel);
+            _current.TryGetValue(key, out var previous);
 
             if (usage.State != ProviderState.Ok)
             {
-                _current.Remove(usage.ProviderId);
+                _current.Remove(key);
                 return null;
             }
 
@@ -69,13 +76,13 @@ public sealed class SourceDiagnosticTracker
 
             if (now is null)
             {
-                _current.Remove(usage.ProviderId);
-                return $"Provider '{usage.ProviderId}' is back on its preferred source" +
+                _current.Remove(key);
+                return $"{ProviderNames.Describe(usage)} is back on its preferred source" +
                        $"{DescribeLabel(usage)}. The earlier note no longer applies: {previous}";
             }
 
-            _current[usage.ProviderId] = now;
-            return $"Provider '{usage.ProviderId}' is reading from a fallback source" +
+            _current[key] = now;
+            return $"{ProviderNames.Describe(usage)} is reading from a fallback source" +
                    $"{DescribeLabel(usage)} because its preferred source is unavailable: {now}";
         }
     }

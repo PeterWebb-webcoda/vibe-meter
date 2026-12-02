@@ -52,11 +52,13 @@ public sealed class FreshnessGate
     private readonly TimeSpan _stalenessThreshold;
 
     /// <summary>
-    /// Providers already noted as having no source observation time — so the
-    /// note is logged once per process rather than on every cycle. The host
-    /// applies the gate sequentially, so no synchronisation is needed.
+    /// Provider accounts already noted as having no source observation time — so
+    /// the note is logged once per process rather than on every cycle. Keyed by
+    /// (provider id, the report's own account label), so each of several accounts of
+    /// one provider is noted once, rather than the first noting for all of them.
+    /// The host applies the gate sequentially, so no synchronisation is needed.
     /// </summary>
-    private readonly HashSet<string> _freshnessUnknownNoted = new(StringComparer.Ordinal);
+    private readonly HashSet<(string ProviderId, string? AccountLabel)> _freshnessUnknownNoted = [];
 
     public FreshnessGate(TimeSpan stalenessThreshold)
     {
@@ -107,10 +109,10 @@ public sealed class FreshnessGate
                 // timestamp must not silently erase a provider — but say so, once
                 // per provider, so the gap is visible without spamming every cycle.
                 publishable.Add(usage);
-                if (_freshnessUnknownNoted.Add(usage.ProviderId))
+                if (_freshnessUnknownNoted.Add((usage.ProviderId, usage.AccountLabel)))
                 {
                     notes.Add(
-                        $"Provider '{usage.ProviderId}' reports no source observation time; " +
+                        $"{ProviderNames.Describe(usage)} reports no source observation time; " +
                         "treating it as fresh. Expected for providers fetched live over HTTP — " +
                         "a file-derived provider should set SourceObservedAt.");
                 }
@@ -122,7 +124,7 @@ public sealed class FreshnessGate
             if (age > _stalenessThreshold)
             {
                 omissions.Add(
-                    $"Provider '{usage.ProviderId}' omitted: its underlying data was observed " +
+                    $"{OmissionPrefix(usage)}its underlying data was observed " +
                     $"{DescribeAge(age)} ago ({observedAt:yyyy-MM-dd HH:mm:ss zzz}){DescribeSource(usage)}, " +
                     $"older than the {DescribeThreshold(_stalenessThreshold)} staleness threshold. " +
                     "Omitted rather than " +
@@ -136,6 +138,15 @@ public sealed class FreshnessGate
 
         return new FreshnessGateResult(publishable, omissions, notes);
     }
+
+    /// <summary>
+    /// How every omission line for <paramref name="usage"/> begins:
+    /// <c>Provider 'claude' omitted: </c>, or <c>Provider 'claude' (personal) omitted: </c>
+    /// for a report from an instance with its own account label. Each account is gated on
+    /// its own — one stale Claude folder does not take another down with it — so the line
+    /// must say which one. Public so the agent's dry-run can match a line back to its report.
+    /// </summary>
+    public static string OmissionPrefix(ProviderUsage usage) => $"{ProviderNames.Describe(usage)} omitted: ";
 
     /// <summary>
     /// Names the surface the reading came from, when the provider reads from more than one —
