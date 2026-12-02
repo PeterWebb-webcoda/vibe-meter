@@ -12,7 +12,8 @@ namespace VibeMeter.Providers.Claude;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Reads <c>%USERPROFILE%\.claude\projects\**\*.jsonl</c> — the per-project conversation
+/// Reads <c>projects\**\*.jsonl</c> under the Claude config directory (<c>~/.claude</c>, or
+/// <c>CLAUDE_CONFIG_DIR</c>) — the per-project conversation
 /// transcripts the Claude Code CLI writes. Each <c>type:"assistant"</c> line carries a
 /// <c>message.usage</c> block (input/output/cache tokens), a <c>message.model</c> (which
 /// varies per record), and optionally a transcript-native <c>costUSD</c>.
@@ -32,9 +33,13 @@ namespace VibeMeter.Providers.Claude;
 /// </remarks>
 public sealed class ClaudeCostCalculator
 {
-    private static readonly string ProjectsDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".claude", "projects");
+    /// <summary>
+    /// The transcript tree, inside the same config directory as the credential and usage
+    /// cache. Resolved per call, not once: <c>CLAUDE_CONFIG_DIR</c> relocates the whole
+    /// tree, and a cost breakdown read from a different folder than the usage figures would
+    /// total one account's spend under another account's card.
+    /// </summary>
+    private static string ProjectsDir => ClaudeUsageSources.ConfigFile("projects");
 
     /// <summary>
     /// Per-file cache keyed by full path. The value holds the file's mtime (to detect
