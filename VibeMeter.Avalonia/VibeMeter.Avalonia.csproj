@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>VibeMeter.Avalonia</RootNamespace>
     <AssemblyName>VibeMeter.Avalonia</AssemblyName>
-    <Version>0.5.4</Version>
+    <Version>0.5.5</Version>
     <Company>WebCoda</Company>
     <Product>VibeMeter</Product>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>

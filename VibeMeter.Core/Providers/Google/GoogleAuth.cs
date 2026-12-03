@@ -65,6 +65,9 @@ public class GoogleAuth
     /// <summary>Records the active Google account email (non-secret identity only).</summary>
     public static string AccountsFilePath => Path.Combine(GeminiDir, "google_accounts.json");
 
+    /// <summary>Antigravity CLI OAuth token file (written by <c>agy</c> CLI auth).</summary>
+    public static string CliTokenFilePath => Path.Combine(GeminiDir, "antigravity-cli", "antigravity-oauth-token");
+
     /// <summary>Antigravity IDE global state SQLite database (holds the OAuth token).</summary>
     public static string StateDbPath => ResolveStateDbPath(AppDataPath);
 
@@ -141,7 +144,7 @@ public class GoogleAuth
     public virtual string? GetRefreshToken()
     {
         var stateDbPath = StateDbPath;
-        if (!File.Exists(stateDbPath)) return null;
+        if (!File.Exists(stateDbPath)) return TryReadCliRefreshToken();
 
         string? base64Blob = null;
         try
@@ -163,31 +166,93 @@ public class GoogleAuth
         }
         catch
         {
-            // DB locked, unreadable, or schema changed — treat as "no token".
-            return null;
+            // DB locked, unreadable, or schema changed — fall through to CLI token.
         }
 
-        if (string.IsNullOrWhiteSpace(base64Blob)) return null;
+        if (!string.IsNullOrWhiteSpace(base64Blob))
+        {
+            try
+            {
+                // The value is base64-encoded protobuf. Decode, then pull the refresh token
+                // (a "1//..." ASCII string) straight out of the bytes — no protobuf parser needed.
+                var bytes = Convert.FromBase64String(base64Blob);
+                var text = System.Text.Encoding.ASCII.GetString(bytes);
+
+                // Try 1: direct regex on the decoded outer protobuf (original format).
+                var match = RefreshTokenRegex.Match(text);
+                if (match.Success) return match.Value;
+
+                // Try 2: newer Antigravity versions double-encode — the outer protobuf
+                // contains an inner base64 string whose decoded payload holds the token.
+                var nested = ExtractFromNestedBase64(text);
+                if (nested is not null) return nested;
+            }
+            catch
+            {
+                // Fall through to CLI token.
+            }
+        }
+
+        return TryReadCliRefreshToken();
+    }
+
+    /// <summary>
+    /// Reads the refresh token from the Antigravity CLI OAuth token file when available.
+    /// Returns <see langword="null"/> when absent or malformed.
+    /// </summary>
+    internal static string? TryReadCliRefreshToken(string? cliTokenPath = null)
+    {
+        string path = cliTokenPath ?? CliTokenFilePath;
+        if (!File.Exists(path)) return null;
 
         try
         {
-            // The value is base64-encoded protobuf. Decode, then pull the refresh token
-            // (a "1//..." ASCII string) straight out of the bytes — no protobuf parser needed.
-            var bytes = Convert.FromBase64String(base64Blob);
-            var text = System.Text.Encoding.ASCII.GetString(bytes);
-
-            // Try 1: direct regex on the decoded outer protobuf (original format).
-            var match = RefreshTokenRegex.Match(text);
-            if (match.Success) return match.Value;
-
-            // Try 2: newer Antigravity versions double-encode — the outer protobuf
-            // contains an inner base64 string whose decoded payload holds the token.
-            return ExtractFromNestedBase64(text);
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("token", out var tok) &&
+                tok.ValueKind == JsonValueKind.Object &&
+                tok.TryGetProperty("refresh_token", out var rt) &&
+                rt.ValueKind == JsonValueKind.String &&
+                rt.GetString() is { } val &&
+                RefreshTokenRegex.IsMatch(val))
+            {
+                return val;
+            }
         }
         catch
         {
-            return null;
+            // Unreadable or malformed token file — treat as absent.
         }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the signed-in email (<c>id_token_email</c>) from the Antigravity CLI OAuth token file.
+    /// </summary>
+    internal static string? TryReadCliAccountEmail(string? cliTokenPath = null)
+    {
+        string path = cliTokenPath ?? CliTokenFilePath;
+        if (!File.Exists(path)) return null;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("id_token_email", out var emailEl) &&
+                emailEl.ValueKind == JsonValueKind.String &&
+                emailEl.GetString() is { } email &&
+                !string.IsNullOrWhiteSpace(email))
+            {
+                return email;
+            }
+        }
+        catch
+        {
+            // Unreadable or malformed token file — treat as absent.
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -224,21 +289,27 @@ public class GoogleAuth
     /// <summary>The signed-in Google account email, or null when not available.</summary>
     public virtual async Task<string?> GetAccountEmailAsync()
     {
-        if (!File.Exists(AccountsFilePath)) return null;
+        if (File.Exists(AccountsFilePath))
+        {
+            try
+            {
+                await using var stream = File.OpenRead(AccountsFilePath);
+                using var doc = await JsonDocument.ParseAsync(stream);
+                if (doc.RootElement.TryGetProperty("active", out var active) &&
+                    active.ValueKind == JsonValueKind.String &&
+                    active.GetString() is { } email &&
+                    !string.IsNullOrWhiteSpace(email))
+                {
+                    return email;
+                }
+            }
+            catch
+            {
+                // Fall back to CLI account file.
+            }
+        }
 
-        try
-        {
-            await using var stream = File.OpenRead(AccountsFilePath);
-            using var doc = await JsonDocument.ParseAsync(stream);
-            return doc.RootElement.TryGetProperty("active", out var active) &&
-                   active.ValueKind == JsonValueKind.String
-                ? active.GetString()
-                : null;
-        }
-        catch
-        {
-            return null;
-        }
+        return TryReadCliAccountEmail();
     }
 
     /// <summary>

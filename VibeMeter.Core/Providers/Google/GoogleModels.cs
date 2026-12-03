@@ -58,6 +58,30 @@ internal sealed record GoogleModelQuota(
 /// <summary>Parses the Cloud Code JSON responses.</summary>
 internal static class GoogleResponseParser
 {
+    public static GoogleQuotaSummary ParseCliUsage(JsonDocument doc) => ParseCliUsage(doc.RootElement);
+
+    public static GoogleQuotaSummary ParseCliUsage(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return new GoogleQuotaSummary();
+
+        if (root.TryGetProperty("status", out var status) &&
+            status.ValueKind == JsonValueKind.String &&
+            !string.Equals(status.GetString(), "SUCCESS", StringComparison.OrdinalIgnoreCase))
+        {
+            return new GoogleQuotaSummary();
+        }
+
+        if (!root.TryGetProperty("command", out var command) ||
+            command.ValueKind != JsonValueKind.Object ||
+            !command.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Object)
+        {
+            return new GoogleQuotaSummary();
+        }
+
+        return ParseQuotaSummary(data);
+    }
+
     public static GoogleQuotaSummary ParseQuotaSummary(JsonDocument doc) => ParseQuotaSummary(doc.RootElement);
 
     public static GoogleQuotaSummary ParseQuotaSummary(JsonElement root)
@@ -74,15 +98,8 @@ internal static class GoogleResponseParser
         {
             if (groupEl.ValueKind != JsonValueKind.Object) continue;
 
-            string displayName = groupEl.TryGetProperty("displayName", out var dn) &&
-                                 dn.ValueKind == JsonValueKind.String
-                ? dn.GetString() ?? "Models"
-                : "Models";
-
-            string? groupDescription = groupEl.TryGetProperty("description", out var gdesc) &&
-                                       gdesc.ValueKind == JsonValueKind.String
-                ? gdesc.GetString()
-                : null;
+            string displayName = TryGetString(groupEl, "displayName", "name") ?? "Models";
+            string? groupDescription = TryGetString(groupEl, "description");
 
             var buckets = new List<GoogleQuotaBucket>();
             if (groupEl.TryGetProperty("buckets", out var bucketsEl) &&
@@ -108,20 +125,9 @@ internal static class GoogleResponseParser
     {
         if (bucketEl.ValueKind != JsonValueKind.Object) return null;
 
-        string bucketId = bucketEl.TryGetProperty("bucketId", out var bid) &&
-                          bid.ValueKind == JsonValueKind.String
-            ? bid.GetString() ?? ""
-            : "";
-
-        string window = bucketEl.TryGetProperty("window", out var w) &&
-                        w.ValueKind == JsonValueKind.String
-            ? w.GetString() ?? ""
-            : "";
-
-        string displayName = bucketEl.TryGetProperty("displayName", out var dn) &&
-                              dn.ValueKind == JsonValueKind.String
-            ? dn.GetString() ?? window
-            : window;
+        string bucketId = TryGetString(bucketEl, "bucketId", "id") ?? "";
+        string window = TryGetString(bucketEl, "window", "refreshWindowLabel") ?? "";
+        string displayName = TryGetString(bucketEl, "displayName", "name") ?? window;
 
         // Absent remainingFraction means ZERO, not full. The response is proto3-derived
         // JSON, which omits default-valued scalars: an untouched window is sent with an
@@ -131,27 +137,16 @@ internal static class GoogleResponseParser
         // against a depleted account (see ParseAvailableModels). Defaulting to 1 here once
         // rendered exhausted windows as a reassuring 100%. A limit that does not apply is
         // flagged "disabled" instead, and is skipped by the gauge builder.
-        double fraction = 0.0;
-        if (bucketEl.TryGetProperty("remainingFraction", out var rf) &&
-            rf.ValueKind == JsonValueKind.Number &&
-            rf.TryGetDouble(out var d))
-        {
-            fraction = d;
-        }
+        double fraction = TryGetDouble(bucketEl, "remainingFraction", "remaining_fraction") ?? 0.0;
 
         DateTime? resetAt = null;
-        if (bucketEl.TryGetProperty("resetTime", out var rt) &&
-            rt.ValueKind == JsonValueKind.String &&
-            rt.GetString() is { Length: > 0 } resetStr &&
+        if (TryGetString(bucketEl, "resetTime", "reset_time") is { Length: > 0 } resetStr &&
             DateTimeOffset.TryParse(resetStr, out var dto))
         {
             resetAt = dto.UtcDateTime;
         }
 
-        string? description = bucketEl.TryGetProperty("description", out var desc) &&
-                              desc.ValueKind == JsonValueKind.String
-            ? desc.GetString()
-            : null;
+        string? description = TryGetString(bucketEl, "description");
 
         // Google sets disabled when a limit does not currently apply — e.g. the 5-hour cap
         // once the weekly cap is exhausted. Such a bucket still reports remainingFraction 1,
@@ -161,6 +156,35 @@ internal static class GoogleResponseParser
 
         return new GoogleQuotaBucket(
             bucketId, window, displayName, fraction, resetAt, description, disabled);
+    }
+
+    private static string? TryGetString(JsonElement element, string primary, string? fallback = null)
+    {
+        if (element.TryGetProperty(primary, out var value) && value.ValueKind == JsonValueKind.String)
+            return value.GetString();
+
+        if (fallback is not null &&
+            element.TryGetProperty(fallback, out var fallbackValue) &&
+            fallbackValue.ValueKind == JsonValueKind.String)
+            return fallbackValue.GetString();
+
+        return null;
+    }
+
+    private static double? TryGetDouble(JsonElement element, string primary, string? fallback = null)
+    {
+        if (element.TryGetProperty(primary, out var value) &&
+            value.ValueKind == JsonValueKind.Number &&
+            value.TryGetDouble(out var d))
+            return d;
+
+        if (fallback is not null &&
+            element.TryGetProperty(fallback, out var fallbackValue) &&
+            fallbackValue.ValueKind == JsonValueKind.Number &&
+            fallbackValue.TryGetDouble(out var fd))
+            return fd;
+
+        return null;
     }
 
     /// <summary>

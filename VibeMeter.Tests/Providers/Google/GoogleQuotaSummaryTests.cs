@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using VibeMeter.Providers.Google;
@@ -309,5 +310,148 @@ public sealed class GoogleQuotaSummaryTests
         Assert.Equal("Gemini Weekly", gemini[1].Title);
         Assert.Equal("Claude/GPT 5h", claudeGpt[0].Title);
         Assert.Equal("Claude/GPT Weekly", claudeGpt[1].Title);
+    }
+
+    // ── Antigravity CLI (agy usage --json) fallback ────────────────────────
+
+    [Fact]
+    public void ParseCliUsage_ParsesAgyUsageJsonAndBuildsGeminiAndClaudeGauges()
+    {
+        const string json = """
+            {
+              "status": "SUCCESS",
+              "command": {
+                "name": "usage",
+                "data": {
+                  "description": "Within each group, models share a weekly limit and a 5-hour limit.",
+                  "groups": [
+                    {
+                      "name": "Gemini Models",
+                      "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+                      "buckets": [
+                        {
+                          "id": "gemini-weekly",
+                          "name": "Weekly Limit Remaining",
+                          "window": "weekly",
+                          "remaining_fraction": 0.7660868,
+                          "reset_time": "2026-12-10T07:30:27Z"
+                        },
+                        {
+                          "id": "gemini-5h",
+                          "name": "Five Hour Limit Remaining",
+                          "window": "5h",
+                          "remaining_fraction": 0.6251068,
+                          "reset_time": "2026-12-03T17:30:27Z"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "Claude and GPT models",
+                      "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                      "buckets": [
+                        {
+                          "id": "3p-weekly",
+                          "name": "Weekly Limit Remaining",
+                          "window": "weekly",
+                          "remaining_fraction": 0,
+                          "reset_time": "2026-12-05T13:34:40Z"
+                        },
+                        {
+                          "id": "3p-5h",
+                          "name": "Five Hour Limit Remaining",
+                          "window": "5h",
+                          "disabled": true,
+                          "remaining_fraction": 1
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+            """;
+
+        using var doc = JsonDocument.Parse(json);
+        var summary = GoogleResponseParser.ParseCliUsage(doc);
+
+        Assert.True(GoogleProvider.HasGeminiWindows(summary));
+        Assert.Equal(2, summary.Groups.Count);
+
+        var gemini = GoogleProvider.BuildWindowedGauges(summary.Groups[0], RecordedAtUtc).ToList();
+        var claudeGpt = GoogleProvider.BuildWindowedGauges(summary.Groups[1], RecordedAtUtc).ToList();
+
+        Assert.Equal(2, gemini.Count);
+        Assert.Equal(("Gemini 5h", 63), (gemini[0].Title, gemini[0].PercentRemaining));
+        Assert.Equal(("Gemini Weekly", 77), (gemini[1].Title, gemini[1].PercentRemaining));
+
+        var claudeWeekly = Assert.Single(claudeGpt);
+        Assert.Equal(("Claude/GPT Weekly", 0), (claudeWeekly.Title, claudeWeekly.PercentRemaining));
+    }
+
+    [Fact]
+    public void ParseCliUsage_NonSuccessStatus_ReturnsEmptySummary()
+    {
+        const string json = """
+            {
+              "status": "ERROR",
+              "command": {
+                "name": "usage",
+                "data": {
+                  "groups": [
+                    {
+                      "name": "Gemini Models",
+                      "buckets": [
+                        { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.8 }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+            """;
+
+        using var doc = JsonDocument.Parse(json);
+        var summary = GoogleResponseParser.ParseCliUsage(doc);
+
+        Assert.Empty(summary.Groups);
+    }
+
+    [Theory]
+    [InlineData("user@example.com", false, "USER@example.com", true)]
+    [InlineData("work@example.com", false, "personal@example.com", false)]
+    [InlineData("ide@example.com", true, "cli@example.com", false)]
+    [InlineData("ide@example.com", true, null, true)]
+    [InlineData("configured@example.com", false, null, false)]
+    public void CanReadCliForAccount_MatchesCliEmailAndPreventsCrossAccountLeak(
+        string activeEmail, bool isAutoDetected, string? cliEmail, bool expected)
+    {
+        Assert.Equal(expected, AntigravityQuotaClient.CanReadCliForAccount(activeEmail, isAutoDetected, cliEmail));
+    }
+
+    [Fact]
+    public void TryReadCliTokenFile_ExtractsRefreshTokenAndEmail()
+    {
+        const string syntheticToken = "1//synthetic-refresh-token-for-tests-0000000000";
+        string tempFile = Path.Combine(Path.GetTempPath(), $"vm-cli-token-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tempFile, $$"""
+                {
+                  "token": {
+                    "access_token": "ya29.synthetic",
+                    "refresh_token": "{{syntheticToken}}"
+                  },
+                  "auth_method": "oauth",
+                  "id_token_email": "cli-user@example.com"
+                }
+                """);
+
+            Assert.Equal(syntheticToken, GoogleAuth.TryReadCliRefreshToken(tempFile));
+            Assert.Equal("cli-user@example.com", GoogleAuth.TryReadCliAccountEmail(tempFile));
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
     }
 }

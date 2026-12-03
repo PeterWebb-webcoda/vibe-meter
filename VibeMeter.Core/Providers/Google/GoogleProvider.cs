@@ -33,6 +33,7 @@ public sealed class GoogleProvider : IUsageProvider
 
     private readonly GoogleAuth _auth;
     private readonly IGoogleAccountSource _configuredAccounts;
+    private readonly Func<string, bool, Task<GoogleQuotaSummary?>> _localQuotaReader;
 
     /// <summary>
     /// The full carousel roster (auto-detected Antigravity account + configured accounts),
@@ -72,9 +73,16 @@ public sealed class GoogleProvider : IUsageProvider
 
     /// <summary>Testable constructor.</summary>
     public GoogleProvider(GoogleAuth auth, IGoogleAccountSource? configuredAccounts = null)
+        : this(auth, configuredAccounts, null) { }
+
+    internal GoogleProvider(
+        GoogleAuth auth,
+        IGoogleAccountSource? configuredAccounts,
+        Func<string, bool, Task<GoogleQuotaSummary?>>? localQuotaReader)
     {
         _auth = auth;
         _configuredAccounts = configuredAccounts ?? EmptyGoogleAccountSource.Instance;
+        _localQuotaReader = localQuotaReader ?? AntigravityQuotaClient.TryReadAsync;
     }
 
     /// <summary>Advances to the next account in the carousel (wraps). No-op below 2 accounts.</summary>
@@ -125,9 +133,9 @@ public sealed class GoogleProvider : IUsageProvider
         {
             using var doc = await GoogleApiClient.RetrieveUserQuotaSummaryAsync(accessToken);
             summary = GoogleResponseParser.ParseQuotaSummary(doc);
-            if (active.IsAutoDetected && !HasGeminiWindows(summary))
+            if (!HasGeminiWindows(summary))
             {
-                var localSummary = await AntigravityQuotaClient.TryReadAsync();
+                var localSummary = await _localQuotaReader(active.Email, active.IsAutoDetected);
                 if (localSummary is not null && !IsPlaceholderSummary(localSummary, DateTime.UtcNow))
                 {
                     summary = localSummary;
