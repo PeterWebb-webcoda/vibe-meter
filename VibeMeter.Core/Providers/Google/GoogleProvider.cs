@@ -125,6 +125,14 @@ public sealed class GoogleProvider : IUsageProvider
         {
             using var doc = await GoogleApiClient.RetrieveUserQuotaSummaryAsync(accessToken);
             summary = GoogleResponseParser.ParseQuotaSummary(doc);
+            if (active.IsAutoDetected && !HasGeminiWindows(summary))
+            {
+                var localSummary = await AntigravityQuotaClient.TryReadAsync();
+                if (localSummary is not null && !IsPlaceholderSummary(localSummary, DateTime.UtcNow))
+                {
+                    summary = localSummary;
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -212,6 +220,11 @@ public sealed class GoogleProvider : IUsageProvider
     // resets this close to a whole window away has only just started, and then its
     // remaining fraction is below 1.
     private static readonly TimeSpan RollingResetTolerance = TimeSpan.FromMinutes(10);
+
+    internal static bool HasGeminiWindows(GoogleQuotaSummary summary) =>
+        summary.Groups.Any(group => group.Buckets.Any(bucket =>
+            !bucket.Disabled && bucket.Window.Length > 0 &&
+            bucket.BucketId.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>
     /// True when a windowed bucket's reset is the "now + window" placeholder rather than

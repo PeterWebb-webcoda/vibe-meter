@@ -58,11 +58,13 @@ internal sealed record GoogleModelQuota(
 /// <summary>Parses the Cloud Code JSON responses.</summary>
 internal static class GoogleResponseParser
 {
-    public static GoogleQuotaSummary ParseQuotaSummary(JsonDocument doc)
+    public static GoogleQuotaSummary ParseQuotaSummary(JsonDocument doc) => ParseQuotaSummary(doc.RootElement);
+
+    public static GoogleQuotaSummary ParseQuotaSummary(JsonElement root)
     {
         var groups = new List<GoogleQuotaGroup>();
-        if (doc.RootElement.ValueKind != JsonValueKind.Object) return new GoogleQuotaSummary();
-        if (!doc.RootElement.TryGetProperty("groups", out var groupsEl) ||
+        if (root.ValueKind != JsonValueKind.Object) return new GoogleQuotaSummary();
+        if (!root.TryGetProperty("groups", out var groupsEl) ||
             groupsEl.ValueKind != JsonValueKind.Array)
         {
             return new GoogleQuotaSummary();

@@ -18,7 +18,7 @@ namespace VibeMeter.Providers.Google;
 /// <para><b>Auth source:</b></para>
 /// <para>
 /// Antigravity stores its OAuth refresh token in its IDE state database at
-/// <c>%APPDATA%\Antigravity\User\globalStorage\state.vscdb</c>, under the
+/// <c>%APPDATA%\Antigravity IDE\User\globalStorage\state.vscdb</c>, under the
 /// <c>ItemTable</c> key <c>antigravityUnifiedStateSync.oauthToken</c>. The value is a
 /// base64-encoded protobuf message whose payload contains (in order) the access token,
 /// the string <c>Bearer</c>, and the refresh token (<c>1//…</c>). We extract the refresh
@@ -66,9 +66,15 @@ public class GoogleAuth
     public static string AccountsFilePath => Path.Combine(GeminiDir, "google_accounts.json");
 
     /// <summary>Antigravity IDE global state SQLite database (holds the OAuth token).</summary>
-    public static string StateDbPath =>
-        Path.Combine(AppDataPath, "Antigravity", "User", "globalStorage", "state.vscdb");
+    public static string StateDbPath => ResolveStateDbPath(AppDataPath);
 
+    internal static string ResolveStateDbPath(string appDataPath)
+    {
+        var current = Path.Combine(appDataPath, "Antigravity IDE", "User", "globalStorage", "state.vscdb");
+        var legacy = Path.Combine(appDataPath, "Antigravity", "User", "globalStorage", "state.vscdb");
+        // Upgraded installations can retain the previous account's database.
+        return File.Exists(current) || !File.Exists(legacy) ? current : legacy;
+    }
     /// <summary>The ItemTable key holding the base64-protobuf OAuth token blob.</summary>
     private const string TokenDbKey = "antigravityUnifiedStateSync.oauthToken";
 
@@ -134,7 +140,8 @@ public class GoogleAuth
     /// </summary>
     public virtual string? GetRefreshToken()
     {
-        if (!File.Exists(StateDbPath)) return null;
+        var stateDbPath = StateDbPath;
+        if (!File.Exists(stateDbPath)) return null;
 
         string? base64Blob = null;
         try
@@ -143,7 +150,7 @@ public class GoogleAuth
             // the live Antigravity process's database.
             var connString = new SqliteConnectionStringBuilder
             {
-                DataSource = StateDbPath,
+                DataSource = stateDbPath,
                 Mode = SqliteOpenMode.ReadOnly,
             }.ToString();
 
