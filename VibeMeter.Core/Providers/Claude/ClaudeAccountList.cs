@@ -19,7 +19,7 @@ public sealed record ClaudeAccountSpec(string ConfigDir, string Label);
 /// <summary>
 /// Reads and writes the text form of the Claude folder list, shared by the tray's settings
 /// editor and the agent's <c>VIBEMETER_CLAUDE_ACCOUNTS</c> variable:
-/// <c>~/.claude=webcoda,~/.claude_personal=personal</c>.
+/// <c>~/.claude=work,~/.claude_personal=personal</c>.
 /// </summary>
 /// <remarks>
 /// <para>

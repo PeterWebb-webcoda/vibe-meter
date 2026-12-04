@@ -40,7 +40,7 @@ public sealed class MultiAccountPublishCycleTests : IDisposable
 
     private static ProviderUsage[] TwoClaudeAccounts(int personalPercent = 50) =>
     [
-        Usage("claude", label: "webcoda"),
+        Usage("claude", label: "work"),
         Usage("codex"),
         Usage("claude", label: "personal", percent: personalPercent),
     ];
@@ -54,7 +54,7 @@ public sealed class MultiAccountPublishCycleTests : IDisposable
         Assert.Equal(CycleOutcome.Published, await cycle.PublishAsync(TwoClaudeAccounts(), CancellationToken.None));
 
         Assert.Equal(2, publisher.Documents.Count);
-        Assert.Contains("\"accountLabel\":\"webcoda\"", publisher.Documents[0]);
+        Assert.Contains("\"accountLabel\":\"work\"", publisher.Documents[0]);
         Assert.Contains("\"providerId\":\"codex\"", publisher.Documents[0]);
         Assert.Contains("\"accountLabel\":\"personal\"", publisher.Documents[1]);
         Assert.DoesNotContain("codex", publisher.Documents[1]);
@@ -204,7 +204,7 @@ public sealed class MultiAccountPublishCycleTests : IDisposable
             Gauges = [new UsageGauge("g", "Gauge", null, 50, null)],
         };
 
-        Assert.Equal(CycleOutcome.Published, await cycle.PublishAsync([Usage("claude", label: "webcoda"), stale], CancellationToken.None));
+        Assert.Equal(CycleOutcome.Published, await cycle.PublishAsync([Usage("claude", label: "work"), stale], CancellationToken.None));
 
         Assert.Single(publisher.Documents);
         Assert.Contains(_log.Lines, line => line.StartsWith("WARN Provider 'claude' (personal) omitted: ", StringComparison.Ordinal));
@@ -305,10 +305,10 @@ public sealed class MultiAccountStateTests
         var now = DateTimeOffset.UtcNow;
 
         var result = gate.Apply(
-            [FileDerived("webcoda", now.AddMinutes(-1)), FileDerived("personal", now.AddHours(-2))],
+            [FileDerived("work", now.AddMinutes(-1)), FileDerived("personal", now.AddHours(-2))],
             now);
 
-        Assert.Equal(["webcoda"], result.Publishable.Select(usage => usage.AccountLabel));
+        Assert.Equal(["work"], result.Publishable.Select(usage => usage.AccountLabel));
         var omission = Assert.Single(result.Omissions);
         Assert.StartsWith("Provider 'claude' (personal) omitted: ", omission);
     }
@@ -328,8 +328,8 @@ public sealed class MultiAccountStateTests
     {
         var gate = new FreshnessGate(TimeSpan.FromMinutes(20));
 
-        var first = gate.Apply([Unmeasured("webcoda"), Unmeasured("personal")]);
-        var second = gate.Apply([Unmeasured("webcoda"), Unmeasured("personal")]);
+        var first = gate.Apply([Unmeasured("work"), Unmeasured("personal")]);
+        var second = gate.Apply([Unmeasured("work"), Unmeasured("personal")]);
 
         Assert.Equal(2, first.Notes.Count);
         Assert.Contains(first.Notes, note => note.StartsWith("Provider 'claude' (personal) reports", StringComparison.Ordinal));
@@ -342,7 +342,7 @@ public sealed class MultiAccountStateTests
         // One account on a fallback and one on its preferred source: keyed by id alone, the
         // two would overwrite each other and log a line for each on every cycle.
         var tracker = new SourceDiagnosticTracker();
-        var fallback = Diagnosed("webcoda", "usage endpoint returned HTTP 429");
+        var fallback = Diagnosed("work", "usage endpoint returned HTTP 429");
         var preferred = Diagnosed("personal", null);
 
         var firstFallback = tracker.NoteChange(fallback);
@@ -355,7 +355,7 @@ public sealed class MultiAccountStateTests
         }
 
         Assert.NotNull(firstFallback);
-        Assert.StartsWith("Provider 'claude' (webcoda) is reading from a fallback source", firstFallback);
+        Assert.StartsWith("Provider 'claude' (work) is reading from a fallback source", firstFallback);
     }
 
     [Fact]
@@ -388,7 +388,7 @@ public sealed class MultiAccountStateTests
     [Fact]
     public void TheRoster_StatesASwitchedOffSecondAccountUnderItsOwnLabel()
     {
-        var work = new LabelledProvider("claude", "webcoda", "claude");
+        var work = new LabelledProvider("claude", "work", "claude");
         var home = new LabelledProvider("claude", "personal", "claude@personal");
 
         var roster = ProviderRoster.IncludingDisabled([Reported(work)], [work, home]);
@@ -404,7 +404,7 @@ public sealed class MultiAccountStateTests
     [Fact]
     public void ASwitchedOffSecondAccount_IsPublishedAsDisabledUnderItsOwnLabel()
     {
-        var work = new LabelledProvider("claude", "webcoda", "claude");
+        var work = new LabelledProvider("claude", "work", "claude");
         var home = new LabelledProvider("claude", "personal", "claude@personal");
 
         var documents = new SnapshotMapper().MapDocuments(
@@ -421,7 +421,7 @@ public sealed class MultiAccountStateTests
     {
         // The API keys an account by accountKey when sent, else by label. A retraction sent
         // with the label alone would create a second, label-keyed account beside the real one.
-        var work = new LabelledProvider("claude", "webcoda", "claude");
+        var work = new LabelledProvider("claude", "work", "claude");
         var home = new LabelledProvider("claude", "personal", "claude@personal", accountKey: "0123456789abcdef");
 
         var documents = new SnapshotMapper().MapDocuments(

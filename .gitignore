@@ -61,7 +61,7 @@ publish/
 .obj-fresh*/
 .obj-fresh-base/
 
-## Local AI-tooling configs (Webcoda-internal, not part of the app)
+## Local AI-tooling configs (not part of the app)
 .claude/
 .opencode/
 .antigravity/

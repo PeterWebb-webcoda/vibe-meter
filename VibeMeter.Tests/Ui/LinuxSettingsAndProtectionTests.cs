@@ -142,7 +142,7 @@ public sealed class LinuxSettingsAndProtectionTests : IDisposable
         settings.PublishEnabled = true;
         settings.PublishApiBaseUrl = "https://example.invalid";
         settings.ProviderEnabled["claude@personal"] = false;
-        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = "/home/someone/.claude", Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = "/home/someone/.claude", Label = "work" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = "/home/someone/.claude_personal", Label = "personal" });
         service.Save(settings);
 
@@ -158,7 +158,7 @@ public sealed class LinuxSettingsAndProtectionTests : IDisposable
         // must carry it, and the per-folder toggle, through untouched.
         Assert.False(after.ProviderEnabled["claude@personal"]);
         Assert.Equal(
-            new[] { ("/home/someone/.claude", "webcoda"), ("/home/someone/.claude_personal", "personal") },
+            new[] { ("/home/someone/.claude", "work"), ("/home/someone/.claude_personal", "personal") },
             after.ClaudeAccounts.Select(a => (a.ConfigDir, a.Label)).ToArray());
     }
 

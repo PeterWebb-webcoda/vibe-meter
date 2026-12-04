@@ -145,7 +145,7 @@ public sealed record CliOptions(AgentLaunchMode Mode, string? UsageError = null)
                                              api://<api-app-id>/Usage.Write.
                                              Required with VIBEMETER_AGENT_CLIENT_ID.
           VIBEMETER_ACCOUNT_LABEL            Optional account label published with
-                                             every provider, e.g. webcoda or
+                                             every provider, e.g. work or
                                              personal (lowercase letters, digits,
                                              hyphens; starts with a letter; max 32).
                                              Unset: no account fields are sent.

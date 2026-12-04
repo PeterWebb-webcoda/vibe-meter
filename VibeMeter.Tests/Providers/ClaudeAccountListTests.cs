@@ -4,7 +4,7 @@ using Xunit;
 namespace VibeMeter.Tests.Providers;
 
 /// <summary>
-/// The Claude folder list's text form — <c>~/.claude=webcoda,~/.claude_personal=personal</c> —
+/// The Claude folder list's text form — <c>~/.claude=work,~/.claude_personal=personal</c> —
 /// as both the tray's settings editor and the agent's <c>VIBEMETER_CLAUDE_ACCOUNTS</c> write it,
 /// and the path rules that decide where each folder's <c>.claude.json</c> lives.
 /// </summary>
@@ -34,12 +34,12 @@ public sealed class ClaudeAccountListTests
     [Fact]
     public void TheDocumentedExample_GivesTwoFoldersInOrder_WithTheHomeDirectoryExpanded()
     {
-        var (accounts, warnings) = ClaudeAccountList.Parse("~/.claude=webcoda,~/.claude_personal=personal");
+        var (accounts, warnings) = ClaudeAccountList.Parse("~/.claude=work,~/.claude_personal=personal");
 
         Assert.Empty(warnings);
         Assert.Equal(
             [
-                new ClaudeAccountSpec(Normalised(Path.Combine(Home, ".claude")), "webcoda"),
+                new ClaudeAccountSpec(Normalised(Path.Combine(Home, ".claude")), "work"),
                 new ClaudeAccountSpec(Normalised(Path.Combine(Home, ".claude_personal")), "personal"),
             ],
             accounts);
@@ -75,9 +75,9 @@ public sealed class ClaudeAccountListTests
     public void AnInvalidLabel_SkipsThatEntryWithAWarning_AndKeepsTheRest()
     {
         var (accounts, warnings) = ClaudeAccountList.Parse(
-            "~/.claude=webcoda\n~/.claude_personal=Personal\n~/.claude_x=has space\n~/.claude_y=1st");
+            "~/.claude=work\n~/.claude_personal=Personal\n~/.claude_x=has space\n~/.claude_y=1st");
 
-        Assert.Equal("webcoda", Assert.Single(accounts).Label);
+        Assert.Equal("work", Assert.Single(accounts).Label);
         Assert.Equal(3, warnings.Count);
         Assert.Contains("'Personal'", warnings[0], StringComparison.Ordinal);
         Assert.Contains("lowercase", warnings[0], StringComparison.Ordinal);
@@ -101,10 +101,10 @@ public sealed class ClaudeAccountListTests
     {
         var sep = Path.DirectorySeparatorChar;
         var (accounts, warnings) = ClaudeAccountList.Parse(
-            $"~/.claude=webcoda\n{Home}{sep}.claude{sep}=other\n~/.claude/../.claude=third");
+            $"~/.claude=work\n{Home}{sep}.claude{sep}=other\n~/.claude/../.claude=third");
 
         var only = Assert.Single(accounts);
-        Assert.Equal("webcoda", only.Label);
+        Assert.Equal("work", only.Label);
         Assert.Equal(2, warnings.Count);
         Assert.All(warnings, w => Assert.Contains("already listed", w, StringComparison.Ordinal));
     }
@@ -113,9 +113,9 @@ public sealed class ClaudeAccountListTests
     public void TheSameLabelTwice_KeepsTheFirst()
     {
         var (accounts, warnings) = ClaudeAccountList.Parse(
-            "~/.claude=webcoda\n~/.claude_personal=webcoda\n~/.claude_personal=personal");
+            "~/.claude=work\n~/.claude_personal=work\n~/.claude_personal=personal");
 
-        Assert.Equal(["webcoda", "personal"], accounts.Select(a => a.Label));
+        Assert.Equal(["work", "personal"], accounts.Select(a => a.Label));
         Assert.Equal(Normalised(Path.Combine(Home, ".claude_personal")), accounts[1].ConfigDir);
         var warning = Assert.Single(warnings);
         Assert.Contains("already used", warning, StringComparison.Ordinal);
@@ -124,12 +124,12 @@ public sealed class ClaudeAccountListTests
     [Fact]
     public void FormatWritesOneEntryPerLine_WithHomeShortened_AndParsesBackToTheSameList()
     {
-        var (accounts, _) = ClaudeAccountList.Parse("~/.claude=webcoda;~/.claude_personal=personal");
+        var (accounts, _) = ClaudeAccountList.Parse("~/.claude=work;~/.claude_personal=personal");
 
         var text = ClaudeAccountList.Format(accounts);
 
         var sep = Path.DirectorySeparatorChar;
-        Assert.Equal($"~{sep}.claude=webcoda{Environment.NewLine}~{sep}.claude_personal=personal", text);
+        Assert.Equal($"~{sep}.claude=work{Environment.NewLine}~{sep}.claude_personal=personal", text);
         var (again, warnings) = ClaudeAccountList.Parse(text);
         Assert.Empty(warnings);
         Assert.Equal(accounts, again);

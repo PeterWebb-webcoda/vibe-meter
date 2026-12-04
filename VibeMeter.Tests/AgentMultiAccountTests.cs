@@ -61,7 +61,7 @@ public sealed class AgentMultiAccountTests : IDisposable
         var home = Path.Combine(_directory, "home");
         var config = Config() with
         {
-            ClaudeAccounts = [new ClaudeAccountSpec(work, "webcoda"), new ClaudeAccountSpec(home, "personal")],
+            ClaudeAccounts = [new ClaudeAccountSpec(work, "work"), new ClaudeAccountSpec(home, "personal")],
         };
 
         var providers = Program.CreateProviders(config);
@@ -70,7 +70,7 @@ public sealed class AgentMultiAccountTests : IDisposable
             ["claude", "claude@personal", "codex", "zai", "google"],
             providers.Select(provider => provider.InstanceKey));
         Assert.Equal(["claude", "claude"], providers.Take(2).Select(provider => provider.Id));
-        Assert.Equal(["webcoda", "personal"], providers.Take(2).Select(provider => provider.AccountLabel));
+        Assert.Equal(["work", "personal"], providers.Take(2).Select(provider => provider.AccountLabel));
         Assert.Equal(work, ((ClaudeProvider)providers[0]).Folder.ConfigDir);
         Assert.Equal(home, ((ClaudeProvider)providers[1]).Folder.ConfigDir);
     }
@@ -80,12 +80,12 @@ public sealed class AgentMultiAccountTests : IDisposable
     {
         IUsageProvider[] providers =
         [
-            new StubProvider(Live("claude", "webcoda"), "claude"),
+            new StubProvider(Live("claude", "work"), "claude"),
             new StubProvider(Live("claude", "personal"), "claude@personal"),
             new StubProvider(Live("codex"), "codex"),
         ];
 
-        Assert.Equal("claude (webcoda), claude (personal), codex", AgentHost.DescribeProviders(providers));
+        Assert.Equal("claude (work), claude (personal), codex", AgentHost.DescribeProviders(providers));
     }
 
     [Fact]
@@ -147,13 +147,13 @@ public sealed class AgentMultiAccountTests : IDisposable
         var publisher = new ScriptedPublisher();
         var host = CreateHost(
             publisher,
-            new StubProvider(Live("claude", "webcoda"), "claude"),
+            new StubProvider(Live("claude", "work"), "claude"),
             new ThrowingProvider("personal", "claude@personal"));
 
         Assert.Equal(CycleOutcome.Published, await host.RunOneCycleAsync(CancellationToken.None));
 
         Assert.Equal(2, publisher.Documents.Count);
-        Assert.Contains("\"accountLabel\":\"webcoda\"", publisher.Documents[0]);
+        Assert.Contains("\"accountLabel\":\"work\"", publisher.Documents[0]);
         Assert.Contains("\"state\":\"error\"", publisher.Documents[1]);
         Assert.Contains("\"accountLabel\":\"personal\"", publisher.Documents[1]);
     }
@@ -164,7 +164,7 @@ public sealed class AgentMultiAccountTests : IDisposable
     public async Task DryRun_PrintsEveryDocument_AndSummarisesEachAccountSeparately()
     {
         var (exitCode, output) = await DryRun(
-            new StubProvider(Live("claude", "webcoda", gauges: 1), "claude"),
+            new StubProvider(Live("claude", "work", gauges: 1), "claude"),
             new StubProvider(Live("claude", "personal", gauges: 3), "claude@personal"),
             new StubProvider(Live("codex"), "codex"));
 
@@ -175,7 +175,7 @@ public sealed class AgentMultiAccountTests : IDisposable
         Assert.Contains("Would POST 2 documents to", output);
 
         var lines = output.Split(Environment.NewLine);
-        Assert.Contains(lines, line => line.TrimStart().StartsWith("claude (webcoda)", StringComparison.Ordinal)
+        Assert.Contains(lines, line => line.TrimStart().StartsWith("claude (work)", StringComparison.Ordinal)
                                        && line.Contains("gauges=1", StringComparison.Ordinal));
         Assert.Contains(lines, line => line.TrimStart().StartsWith("claude (personal)", StringComparison.Ordinal)
                                        && line.Contains("gauges=3", StringComparison.Ordinal));
@@ -186,14 +186,14 @@ public sealed class AgentMultiAccountTests : IDisposable
     public async Task DryRun_MatchesEachAccountToItsOwnOmission()
     {
         var (exitCode, output) = await DryRun(
-            new StubProvider(FileDerived("webcoda", DateTimeOffset.UtcNow.AddMinutes(-1)), "claude"),
+            new StubProvider(FileDerived("work", DateTimeOffset.UtcNow.AddMinutes(-1)), "claude"),
             new StubProvider(FileDerived("personal", DateTimeOffset.UtcNow.AddHours(-3)), "claude@personal"));
 
         Assert.Equal(0, exitCode);
         var lines = output.Split(Environment.NewLine);
         Assert.Contains(lines, line => line.TrimStart().StartsWith("claude (personal)", StringComparison.Ordinal)
                                        && line.Contains("OMITTED by the freshness gate - its underlying data was observed", StringComparison.Ordinal));
-        Assert.Contains(lines, line => line.TrimStart().StartsWith("claude (webcoda)", StringComparison.Ordinal)
+        Assert.Contains(lines, line => line.TrimStart().StartsWith("claude (work)", StringComparison.Ordinal)
                                        && line.Contains("would be published", StringComparison.Ordinal));
         Assert.DoesNotContain("Snapshot document", output);
         Assert.Contains("DRY-RUN OK - 1 of 2 provider report(s) would be published (1 omitted as stale, 0 dropped while mapping)", output);
@@ -203,7 +203,7 @@ public sealed class AgentMultiAccountTests : IDisposable
     public async Task DryRun_CountsAnUnlabelledSecondReportAsDroppedWhileMapping()
     {
         var (_, output) = await DryRun(
-            new StubProvider(Live("claude", "webcoda"), "claude"),
+            new StubProvider(Live("claude", "work"), "claude"),
             new StubProvider(Live("claude", null), "claude-copy"));
 
         Assert.Contains("dropped while mapping (duplicate id or account, or provider limit)", output);
@@ -217,7 +217,7 @@ public sealed class AgentMultiAccountTests : IDisposable
 
     private static IUsageProvider[] TwoAccounts() =>
     [
-        new StubProvider(Live("claude", "webcoda"), "claude"),
+        new StubProvider(Live("claude", "work"), "claude"),
         new StubProvider(Live("codex"), "codex"),
         new StubProvider(Live("claude", "personal"), "claude@personal"),
     ];

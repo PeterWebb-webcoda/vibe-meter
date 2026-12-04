@@ -115,14 +115,14 @@ public sealed class AgentConfigRequirementTests
     public void ClaudeAccounts_Unset_MeanTheOneDefaultFolder_ExactlyAsBefore()
     {
         WithVariables(
-            new Dictionary<string, string?> { [AgentConfig.AccountLabelVariable] = "webcoda" },
+            new Dictionary<string, string?> { [AgentConfig.AccountLabelVariable] = "work" },
             () =>
             {
                 var config = AgentConfig.FromEnvironment(requireApiBaseUrl: false, requireToken: false);
 
                 Assert.Empty(config.ClaudeAccounts);
                 Assert.Empty(config.ClaudeAccountWarnings);
-                Assert.Equal(["webcoda"], config.AccountLabels.LocalLabelsFor("claude"));
+                Assert.Equal(["work"], config.AccountLabels.LocalLabelsFor("claude"));
             });
     }
 
@@ -134,16 +134,16 @@ public sealed class AgentConfigRequirementTests
             new Dictionary<string, string?>
             {
                 [AgentConfig.AccountLabelVariable] = "home",
-                [AgentConfig.ClaudeAccountsVariable] = "~/.claude=webcoda,~/.claude_personal=personal",
+                [AgentConfig.ClaudeAccountsVariable] = "~/.claude=work,~/.claude_personal=personal",
             },
             () =>
             {
                 var config = AgentConfig.FromEnvironment(requireApiBaseUrl: false, requireToken: false);
 
                 Assert.Equal(
-                    [(Path.Combine(home, ".claude"), "webcoda"), (Path.Combine(home, ".claude_personal"), "personal")],
+                    [(Path.Combine(home, ".claude"), "work"), (Path.Combine(home, ".claude_personal"), "personal")],
                     config.ClaudeAccounts.Select(account => (account.ConfigDir, account.Label)));
-                Assert.Equal(["personal", "webcoda"], config.AccountLabels.LocalLabelsFor("claude").Order());
+                Assert.Equal(["personal", "work"], config.AccountLabels.LocalLabelsFor("claude").Order());
                 // Every other provider keeps the machine label.
                 Assert.Equal("home", config.AccountLabels.For("codex"));
                 Assert.Empty(config.ClaudeAccountWarnings);
@@ -158,13 +158,13 @@ public sealed class AgentConfigRequirementTests
             {
                 [AgentConfig.ApiBaseUrlVariable] = "https://api.example.com",
                 [AgentConfig.TokenVariable] = "synthetic-token",
-                [AgentConfig.ClaudeAccountsVariable] = "/srv/a/.claude=webcoda;/srv/b/.claude=Not Valid;/srv/c/.claude=webcoda",
+                [AgentConfig.ClaudeAccountsVariable] = "/srv/a/.claude=work;/srv/b/.claude=Not Valid;/srv/c/.claude=work",
             },
             () =>
             {
                 var config = AgentConfig.FromEnvironment();
 
-                Assert.Equal(["webcoda"], config.ClaudeAccounts.Select(account => account.Label));
+                Assert.Equal(["work"], config.ClaudeAccounts.Select(account => account.Label));
                 Assert.Equal(2, config.ClaudeAccountWarnings.Count);
                 Assert.All(config.ClaudeAccountWarnings, warning =>
                 {

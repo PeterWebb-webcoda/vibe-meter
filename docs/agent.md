@@ -16,7 +16,7 @@ below decides which cycles are worth writing.
 | `VIBEMETER_AGENT_STALENESS_MINUTES` | no | `20` | How old a provider's **underlying data** may be before the agent omits it from the snapshot. Minimum 1. See below. |
 | `VIBEMETER_ACCOUNT_LABEL` | no | — | Account label published with each provider (`^[a-z][a-z0-9-]{0,31}$`). Unset sends no account fields. See the README's "Account labels". |
 | `VIBEMETER_ACCOUNT_LABEL_OVERRIDES` | no | — | Per-provider labels, e.g. `codex=shared,google=personal`. |
-| `VIBEMETER_CLAUDE_ACCOUNTS` | no | — | Several Claude Code folders on this machine, each published as its own account: `folder=label` entries separated by commas, semicolons or newlines, e.g. `~/.claude=webcoda,~/.claude_personal=personal`. Unset reads the one default folder exactly as before. See below. |
+| `VIBEMETER_CLAUDE_ACCOUNTS` | no | — | Several Claude Code folders on this machine, each published as its own account: `folder=label` entries separated by commas, semicolons or newlines, e.g. `~/.claude=work,~/.claude_personal=personal`. Unset reads the one default folder exactly as before. See below. |
 
 Invalid values fail fast at startup with one aggregated message naming every
 problem — except an invalid account label or Claude folder entry, which is
@@ -31,7 +31,7 @@ on one machine, and `VIBEMETER_CLAUDE_ACCOUNTS` makes the agent read and
 publish both:
 
 ```
-VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=webcoda,~/.claude_personal=personal
+VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=work,~/.claude_personal=personal
 ```
 
 - **Unset (the default) changes nothing.** One Claude provider reads the
@@ -66,7 +66,7 @@ VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=webcoda,~/.claude_personal=personal
   an account a document stops mentioning, so the removed folder's last reading
   stays on the server until it ages out.
 - **Every log line names the account**, e.g. `Provider 'claude' (personal)
-  omitted: …`, and the startup line lists `claude (webcoda), claude
+  omitted: …`, and the startup line lists `claude (work), claude
   (personal), …`. `--dry-run` prints every document and summarises each
   account on its own line.
 - The usage endpoint rate-limits by IP address, so a 429 for one folder pauses

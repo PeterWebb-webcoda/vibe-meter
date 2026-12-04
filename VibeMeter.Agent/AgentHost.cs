@@ -110,7 +110,7 @@ public sealed class AgentHost
 
     /// <summary>
     /// The startup line's provider list: each id, with its account label when the instance
-    /// carries one — <c>claude (webcoda), claude (personal), codex, zai, google</c> — so two
+    /// carries one — <c>claude (work), claude (personal), codex, zai, google</c> — so two
     /// Claude folders do not read as the same provider listed twice.
     /// </summary>
     internal static string DescribeProviders(IReadOnlyList<IUsageProvider> providers) =>
