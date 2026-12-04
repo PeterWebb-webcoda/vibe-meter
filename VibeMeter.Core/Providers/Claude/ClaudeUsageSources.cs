@@ -102,6 +102,77 @@ internal sealed record ClaudeUsageSnapshot(
 
     /// <summary>True when this reading is still current by its own source's standard.</summary>
     public bool IsCurrentAt(DateTime now) => now - ObservedAt <= MeaningfulFor;
+
+    /// <summary>
+    /// True when any window this reading describes has already reset, so at least one of
+    /// its percentages belongs to a window that has since closed.
+    /// </summary>
+    public bool HasElapsedWindowAt(DateTime now) =>
+        FiveHourResetAt <= now
+        || SevenDayResetAt <= now
+        || ScopedLimits.Any(l => l.ResetAt <= now);
+
+    /// <summary>
+    /// The same reading with every window whose reset has passed rolled over: its usage
+    /// reset to zero and, for the weekly windows, its reset moved on by whole weeks.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A reading's percentage only describes the window named by its reset time. Once that
+    /// time has passed the window is gone, and the figure says nothing about the one that
+    /// replaced it — painting it anyway showed a CLI cache from before a weekly reset as
+    /// "82% left, resets Dec 4" on Dec 4 afternoon, against a real 0% used. Zero is the
+    /// floor of what the new window can hold and the only figure the reading supports.
+    /// </para>
+    /// <para>
+    /// The weekly windows reset on a fixed weekly cadence, so the next reset is the old one
+    /// plus whole weeks. The five-hour window starts on first use after it closes, so its
+    /// next reset cannot be known and is dropped.
+    /// </para>
+    /// </remarks>
+    public ClaudeUsageSnapshot RollElapsedWindows(DateTime now)
+    {
+        if (!HasElapsedWindowAt(now)) return this;
+
+        var rolled = this;
+        if (FiveHourResetAt <= now)
+            rolled = rolled with { FiveHourPercentUsed = FiveHourPercentUsed is null ? null : 0, FiveHourResetAt = null };
+
+        if (SevenDayResetAt is { } weekly && weekly <= now)
+            rolled = rolled with
+            {
+                SevenDayPercentUsed = SevenDayPercentUsed is null ? null : 0,
+                SevenDayResetAt = NextWeeklyReset(weekly, now),
+            };
+
+        if (ScopedLimits.Any(l => l.ResetAt <= now))
+            rolled = rolled with
+            {
+                ScopedLimits = ScopedLimits
+                    .Select(l => l.ResetAt is { } reset && reset <= now
+                        ? new ClaudeUsageLimit
+                        {
+                            Kind = l.Kind,
+                            Group = l.Group,
+                            Percent = 0,
+                            Severity = "normal",
+                            ResetsAt = NextWeeklyReset(reset, now).ToUniversalTime().ToString("o"),
+                            Scope = l.Scope,
+                            IsActive = l.IsActive,
+                        }
+                        : l)
+                    .ToList(),
+            };
+
+        return rolled;
+    }
+
+    private static DateTime NextWeeklyReset(DateTime reset, DateTime now)
+    {
+        var week = TimeSpan.FromDays(7);
+        var weeks = Math.Floor((now - reset).Ticks / (double)week.Ticks) + 1;
+        return reset + TimeSpan.FromTicks((long)(week.Ticks * weeks));
+    }
 }
 
 /// <summary>

@@ -311,7 +311,12 @@ public sealed class ClaudeProvider : IUsageProvider
 
         ClaudeCostDetailsData? costData = _lastCostData;
 
-        // 5. Normalise into gauges.
+        // 5. Normalise into gauges. A window whose reset has already passed is rolled over
+        //    first: its old percentage describes a window that no longer exists. Ages and
+        //    observation times are untouched, so the staleness note below still fires.
+        var readAt = DateTime.Now;
+        var hadElapsedWindow = snapshot.HasElapsedWindowAt(readAt);
+        snapshot = snapshot.RollElapsedWindows(readAt);
         var gauges = BuildGauges(snapshot, costData, DisplayName);
 
         // The tier from .claude.json stays first: it is the most specific thing available,
@@ -342,6 +347,8 @@ public sealed class ClaudeProvider : IUsageProvider
         if (!snapshot.IsCurrentAt(now))
         {
             errorMessage = $"Figures are {Math.Floor(age.TotalHours)}h old — open Claude to refresh.";
+            if (hadElapsedWindow)
+                errorMessage += " Windows that have reset since are shown as unused.";
 
             // Only here. A lapsed sign-in that costs the user nothing — because the files
             // are current — is not worth an error on a working card; a lapsed sign-in that
