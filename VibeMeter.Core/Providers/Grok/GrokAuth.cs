@@ -23,10 +23,7 @@ internal static partial class GrokAuth
         if (Overrides.Any(name => GetSetting(name) is not null))
             return null;
 
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var grokHome = GetSetting("GROK_HOME") ?? Path.Combine(userProfile, ".grok");
-        if (grokHome.StartsWith("~/", StringComparison.Ordinal))
-            grokHome = Path.Combine(userProfile, grokHome[2..]);
+        var grokHome = HomeDirectory();
 
         var configPaths = new List<string>
         {
@@ -48,6 +45,16 @@ internal static partial class GrokAuth
 
         var contents = GetSetting("GROK_AUTH") ?? await ReadIfPresentAsync(Path.Combine(grokHome, "auth.json"));
         return contents is null ? null : ParseAccessToken(contents);
+    }
+
+    /// <summary>The Grok CLI's data folder: <c>GROK_HOME</c> when set, else <c>~/.grok</c>.</summary>
+    internal static string HomeDirectory()
+    {
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var grokHome = GetSetting("GROK_HOME") ?? Path.Combine(userProfile, ".grok");
+        return grokHome.StartsWith("~/", StringComparison.Ordinal)
+            ? Path.Combine(userProfile, grokHome[2..])
+            : grokHome;
     }
 
     internal static string? ParseAccessToken(string contents)

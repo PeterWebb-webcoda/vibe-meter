@@ -188,6 +188,9 @@ public partial class CircularMeter : UserControl
         var lowerId = gaugeId.ToLowerInvariant();
         var lowerTitle = title.ToLowerInvariant();
 
+        // Grok's free allowance rolls over 24 hours.
+        if (lowerId == "free-usage")
+            return TimeSpan.FromDays(1);
         if (lowerId.Contains("weekly") || lowerId.Contains("week") || lowerTitle.Contains("week"))
             return TimeSpan.FromDays(7);
         if (lowerId.Contains("monthly") || lowerId.Contains("month") || lowerTitle.Contains("month"))
