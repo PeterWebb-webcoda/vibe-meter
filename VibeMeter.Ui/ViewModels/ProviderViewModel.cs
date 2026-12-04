@@ -150,6 +150,33 @@ public sealed partial class ProviderViewModel : ObservableObject
     /// (see <see cref="ProviderUsage.Notice"/>). Not an error.
     /// </summary>
     public bool ShowNotice => !string.IsNullOrEmpty(Notice);
+
+    // --- Grok: test message and sign-in ---
+
+    /// <summary>A test message or sign-in started from this card is running.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRunGrokAction))]
+    private bool _isGrokActionRunning;
+
+    /// <summary>What the last test message or sign-in from this card came to, e.g. "Test message sent."</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowGrokActionStatus))]
+    private string? _grokActionStatus;
+
+    /// <summary>The CLI said it is not signed in, so the card offers to sign in.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowGrokActions))]
+    private bool _grokNeedsSignIn;
+
+    /// <summary>
+    /// Show the Grok buttons: whenever the card is not showing a current reading — signed
+    /// out, failing, or holding the last known one — and after the CLI asked for a sign-in.
+    /// </summary>
+    public bool ShowGrokActions => Id == "grok" &&
+        (State != ProviderState.Ok || !string.IsNullOrEmpty(ErrorMessage) || GrokNeedsSignIn);
+
+    public bool ShowGrokActionStatus => !string.IsNullOrEmpty(GrokActionStatus);
+    public bool CanRunGrokAction => !IsGrokActionRunning;
     public bool ShowDetailsButton => HasCostData;
     /// <summary>Show the account carousel controls (Google card with ≥2 accounts).</summary>
     public bool ShowAccountSwitcher => Id == "google" && GoogleProvider.Accounts.Count >= 2;
@@ -209,6 +236,7 @@ public sealed partial class ProviderViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowError));
         OnPropertyChanged(nameof(ShowResetBank));
         OnPropertyChanged(nameof(ShowNotice));
+        OnPropertyChanged(nameof(ShowGrokActions));
         OnPropertyChanged(nameof(ShowAccountSwitcher));
         OnPropertyChanged(nameof(AccountPositionText));
     }

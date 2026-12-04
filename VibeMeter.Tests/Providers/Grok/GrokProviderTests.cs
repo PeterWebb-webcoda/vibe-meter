@@ -46,31 +46,52 @@ public sealed class GrokProviderTests
     }
 
     [Fact]
-    public async Task FreePlanWithoutRecentLimitHitShowsNoGauge()
+    public async Task FreePlanEstimatesWhatIsLeftFromTheLastDaysCalls()
     {
-        using var client = new HttpClient(new BillingHandler(PeriodOnly, "Free"));
+        var latest = DateTimeOffset.Now.AddHours(-1);
+        var usage = await FreeUsage(new GrokUsage(
+            DateTimeOffset.Now.AddHours(-25),
+            [new(DateTimeOffset.Now.AddHours(-25), 500_000), new(DateTimeOffset.Now.AddHours(-2), 100_000), new(latest, 50_000)],
+            600_000));
 
-        var usage = await Provider(client, DateTimeOffset.Now.AddHours(-25)).FetchAsync();
-
-        Assert.Equal(ProviderState.Ok, usage.State);
         Assert.Equal("Free", usage.PlanLabel);
-        Assert.Empty(usage.Gauges);
-        Assert.NotNull(usage.Notice);
+        var gauge = Assert.Single(usage.Gauges);
+        Assert.Equal("Free (est.)", gauge.Title);
+        Assert.Equal(75, gauge.PercentRemaining);
+        Assert.Equal(latest.AddHours(24).LocalDateTime, gauge.ResetAt);
     }
 
     [Fact]
     public async Task FreePlanWithRecentLimitHitShowsNothingRemaining()
     {
-        using var client = new HttpClient(new BillingHandler(PeriodOnly, "Free"));
-
-        var usage = await Provider(client, DateTimeOffset.Now.AddHours(-23)).FetchAsync();
+        var usage = await FreeUsage(new GrokUsage(DateTimeOffset.Now.AddHours(-23), [], 600_000));
 
         var gauge = Assert.Single(usage.Gauges);
         Assert.Equal(0, gauge.PercentRemaining);
         Assert.NotNull(gauge.ResetAt);
         Assert.Equal(86400, gauge.ResetWindowSeconds);
         Assert.StartsWith("limit hit ", gauge.Subtitle);
-        Assert.Null(usage.Notice);
+    }
+
+    [Fact]
+    public async Task FreePlanWithoutALogEstimatesNothing()
+    {
+        var usage = await FreeUsage(null);
+
+        Assert.Empty(usage.Gauges);
+        Assert.NotNull(usage.Notice);
+    }
+
+    [Fact]
+    public void CountsCachedTokensAtPartWeight()
+    {
+        string[] lines =
+        [
+            """{"ts":"2026-12-03T10:00:00Z","msg":"shell.turn.inference_done","ctx":{"prompt_tokens":1000,"cached_prompt_tokens":800,"completion_tokens":50}}""",
+            """{"ts":"2026-12-03T11:00:00Z","msg":"tool.output","ctx":{"note":"shell.turn.inference_done"}}"""
+        ];
+
+        Assert.Equal(570, Assert.Single(GrokUsageLog.FindCalls(lines)).Tokens);
     }
 
     [Fact]
@@ -127,11 +148,80 @@ public sealed class GrokProviderTests
         Assert.Equal(expected, GrokAuth.ParseAccessToken(contents));
     }
 
+    [Fact]
+    public async Task ExpiredSignInShowsTheLastReadingWithTheReason()
+    {
+        var last = new GrokLastReading(path: null);
+        using (var good = new HttpClient(new BillingHandler(
+                   """{"config":{"creditUsagePercent": 40,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-01T00:00:00Z","end":"2026-12-08T00:00:00Z"}}}""")))
+        {
+            await new GrokProvider(() => Task.FromResult<string?>("test-token"), good, () => Task.FromResult<GrokUsage?>(null), last).FetchAsync();
+        }
+
+        using var expired = new HttpClient(new StatusHandler(HttpStatusCode.Unauthorized));
+        var usage = await new GrokProvider(() => Task.FromResult<string?>("test-token"), expired,
+            () => Task.FromResult<GrokUsage?>(null), last).FetchAsync();
+
+        Assert.Equal(ProviderState.Ok, usage.State);
+        Assert.Equal(60, Assert.Single(usage.Gauges).PercentRemaining);
+        Assert.Contains("sign-in expired", usage.ErrorMessage);
+        Assert.Contains("Showing the last reading", usage.Notice);
+        Assert.NotNull(usage.SourceObservedAt);
+    }
+
+    [Fact]
+    public async Task ExpiredSignInWithNoEarlierReadingSaysSo()
+    {
+        using var expired = new HttpClient(new StatusHandler(HttpStatusCode.Unauthorized));
+        var usage = await new GrokProvider(() => Task.FromResult<string?>("test-token"), expired,
+            () => Task.FromResult<GrokUsage?>(null), new GrokLastReading(path: null)).FetchAsync();
+
+        Assert.Equal(ProviderState.NotConfigured, usage.State);
+        Assert.Empty(usage.Gauges);
+    }
+
+    [Fact]
+    public void LastReadingSurvivesARestart()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"grok-last-{Guid.NewGuid():N}.json");
+        try
+        {
+            var observed = DateTimeOffset.Now.AddHours(-3);
+            new GrokLastReading(path).Save(new GrokReading(observed, "Free",
+                [new UsageGauge("free-usage", "Free (est.)", "this PC only", 42, DateTime.Today.AddDays(1), "tip", 86400)]));
+
+            var read = new GrokLastReading(path).Read();
+
+            Assert.NotNull(read);
+            Assert.Equal(observed, read.ObservedAt);
+            Assert.Equal("Free", read.PlanLabel);
+            var gauge = Assert.Single(read.Gauges);
+            Assert.Equal(42, gauge.PercentRemaining);
+            Assert.Equal(86400, gauge.ResetWindowSeconds);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status));
+    }
+
     private const string PeriodOnly =
         """{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-01T00:00:00Z","end":"2026-12-08T00:00:00Z"}}}""";
 
-    private static GrokProvider Provider(HttpClient client, DateTimeOffset? limitHit = null) =>
-        new(() => Task.FromResult<string?>("test-token"), client, () => Task.FromResult(limitHit));
+    private static GrokProvider Provider(HttpClient client, GrokUsage? log = null) =>
+        new(() => Task.FromResult<string?>("test-token"), client, () => Task.FromResult(log));
+
+    private static async Task<ProviderUsage> FreeUsage(GrokUsage? log)
+    {
+        using var client = new HttpClient(new BillingHandler(PeriodOnly, "Free"));
+        return await Provider(client, log).FetchAsync();
+    }
 
     /// <summary>Answers billing with <paramref name="body"/>; a null plan makes settings fail.</summary>
     private sealed class BillingHandler(string body, string? plan = "SuperGrok") : HttpMessageHandler

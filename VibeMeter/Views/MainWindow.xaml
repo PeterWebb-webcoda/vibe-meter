@@ -486,6 +486,56 @@
                                                 </DockPanel>
                                             </Border>
 
+                                            <!-- Grok: send a test message to renew the sign-in and refresh; sign in when the CLI asks -->
+                                            <StackPanel Margin="0,8,0,0"
+                                                        Visibility="{Binding ShowGrokActions, Converter={StaticResource BoolToVis}}">
+                                                <StackPanel.Resources>
+                                                    <Style x:Key="GrokActionButton" TargetType="Button">
+                                                        <Setter Property="Background" Value="Transparent"/>
+                                                        <Setter Property="BorderBrush" Value="#38FFFFFF"/>
+                                                        <Setter Property="BorderThickness" Value="1"/>
+                                                        <Setter Property="Foreground" Value="{StaticResource PrimaryText}"/>
+                                                        <Setter Property="Padding" Value="10,3"/>
+                                                        <Setter Property="Cursor" Value="Hand"/>
+                                                        <Setter Property="Template">
+                                                            <Setter.Value>
+                                                                <ControlTemplate TargetType="Button">
+                                                                    <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                                                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10">
+                                                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                                            <Setter TargetName="Bd" Property="Background" Value="#30FFFFFF"/>
+                                                                        </Trigger>
+                                                                        <Trigger Property="IsEnabled" Value="False">
+                                                                            <Setter TargetName="Bd" Property="Opacity" Value="0.5"/>
+                                                                        </Trigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </Setter.Value>
+                                                        </Setter>
+                                                    </Style>
+                                                </StackPanel.Resources>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                    <Button Style="{StaticResource GrokActionButton}" Click="GrokTestButton_Click"
+                                                            IsEnabled="{Binding CanRunGrokAction}"
+                                                            ToolTip="Sends Grok a one-line message, which renews its sign-in, then refreshes this card. It uses a few tokens of your allowance.">
+                                                        <TextBlock Text="Send test message" FontSize="10"/>
+                                                    </Button>
+                                                    <Button Style="{StaticResource GrokActionButton}" Click="GrokSignInButton_Click" Margin="8,0,0,0"
+                                                            IsEnabled="{Binding CanRunGrokAction}"
+                                                            Visibility="{Binding GrokNeedsSignIn, Converter={StaticResource BoolToVis}}"
+                                                            ToolTip="Opens grok login in a new window.">
+                                                        <TextBlock Text="Sign in" FontSize="10"/>
+                                                    </Button>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding GrokActionStatus}" FontSize="10" Margin="0,6,0,0"
+                                                           Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap"
+                                                           HorizontalAlignment="Center" TextAlignment="Center"
+                                                           Visibility="{Binding ShowGrokActionStatus, Converter={StaticResource BoolToVis}}"/>
+                                            </StackPanel>
+
                                             <!-- Status line -->
                                             <TextBlock Text="{Binding StatusText}"
                                                        FontSize="10" Foreground="{StaticResource SecondaryText}"
