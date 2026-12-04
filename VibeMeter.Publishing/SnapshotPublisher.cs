@@ -96,12 +96,10 @@ public sealed class SnapshotPublisher : ISnapshotPublisher, IDisposable
     public SnapshotPublisher(Uri apiBaseUrl, IAccessTokenProvider tokens)
     {
         _tokens = tokens;
-        _httpClient = new HttpClient
-        {
-            BaseAddress = apiBaseUrl,
-            // Per attempt; combined with the retry cap below this bounds a cycle.
-            Timeout = TimeSpan.FromSeconds(30),
-        };
+        // Per attempt; combined with the retry cap below this bounds a cycle. On the recycling
+        // transport, so a connection left over from before a sleep is not reused.
+        _httpClient = VibeMeter.Core.SharedHttp.CreateClient(TimeSpan.FromSeconds(30));
+        _httpClient.BaseAddress = apiBaseUrl;
     }
 
     public void Dispose() => _httpClient.Dispose();

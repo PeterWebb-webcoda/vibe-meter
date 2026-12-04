@@ -77,7 +77,7 @@ internal static class GoogleApiClient
         return $"{v.Major}.{v.Minor}.{v.Build}";
     }
 
-    private static readonly HttpClient HttpClient = new();
+    private static readonly HttpClient HttpClient = new(VibeMeter.Core.SharedHttp.CreateHandler(), disposeHandler: true);
 
     /// <summary>Fetches the per-group, per-window quota summary (weekly + 5-hour).</summary>
     public static async Task<JsonDocument> RetrieveUserQuotaSummaryAsync(

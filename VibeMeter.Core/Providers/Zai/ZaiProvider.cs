@@ -17,7 +17,7 @@ public sealed class ZaiProvider : IUsageProvider
     public string DisplayName => "Z.ai GLM";
 
     private readonly ZaiAuth _auth;
-    private static readonly HttpClient _httpClient = new();
+    private static readonly HttpClient _httpClient = new(VibeMeter.Core.SharedHttp.CreateHandler(), disposeHandler: true);
 
     /// <summary>Production constructor.</summary>
     public ZaiProvider() : this(new ZaiAuth()) { }

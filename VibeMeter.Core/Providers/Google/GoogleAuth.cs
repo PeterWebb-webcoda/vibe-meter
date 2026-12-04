@@ -105,7 +105,7 @@ public class GoogleAuth
     // Refresh 5 minutes before the recorded expiry so we never hand out a stale token.
     private const int RefreshSkewSeconds = 300;
 
-    private static readonly HttpClient HttpClient = new();
+    private static readonly HttpClient HttpClient = new(VibeMeter.Core.SharedHttp.CreateHandler(), disposeHandler: true);
 
     // Matches a Google refresh token (always starts with "1//") inside the decoded
     // protobuf bytes. Google refresh tokens are URL-safe: [A-Za-z0-9_-].
