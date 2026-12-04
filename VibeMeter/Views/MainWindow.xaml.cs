@@ -205,4 +205,18 @@ public partial class MainWindow : Window
     /// <summary>Steps the Google card back to the previous account in the carousel.</summary>
     private void PrevAccountButton_Click(object sender, RoutedEventArgs e)
         => _viewModel.CycleGoogleAccountBack();
+
+    /// <summary>Sends a Grok test message from the clicked card, then refreshes.</summary>
+    private async void GrokTestButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ProviderViewModel vm })
+            await _viewModel.SendGrokTestMessageAsync(vm);
+    }
+
+    /// <summary>Opens <c>grok login</c> for the clicked card.</summary>
+    private void GrokSignInButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ProviderViewModel vm })
+            _viewModel.StartGrokSignIn(vm);
+    }
 }

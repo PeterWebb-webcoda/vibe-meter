@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.Input;
 using VibeMeter.Core;
 using VibeMeter.Ui.Models;
 using VibeMeter.Providers.Google;
+using VibeMeter.Providers.Grok;
 using VibeMeter.Ui.Services;
 
 namespace VibeMeter.Ui.ViewModels;
@@ -258,6 +259,48 @@ public partial class MainViewModel : ObservableObject
     /// </summary>
     [RelayCommand]
     public void CycleGoogleAccountBack() => GoogleProvider.CyclePrevAccount();
+
+    /// <summary>
+    /// Sends a one-line test message through the Grok CLI, which renews its sign-in when it
+    /// can, then refreshes every card so the Grok one picks up the result.
+    /// </summary>
+    public async Task SendGrokTestMessageAsync(ProviderViewModel card)
+    {
+        if (card.IsGrokActionRunning) return;
+
+        card.IsGrokActionRunning = true;
+        card.GrokActionStatus = "Sending a test message…";
+        try
+        {
+            var result = await GrokCli.SendTestMessageAsync();
+            card.GrokNeedsSignIn = result.Outcome == GrokTestOutcome.NotSignedIn;
+            card.GrokActionStatus = result.Outcome == GrokTestOutcome.Sent
+                ? $"Test message sent at {DateTime.Now:t}. Refreshing…"
+                : result.Message;
+
+            if (result.Outcome == GrokTestOutcome.Sent)
+            {
+                // A refresh already under way may have read before the message landed.
+                while (IsLoading) await Task.Delay(250);
+                await RefreshAsync();
+                card.GrokActionStatus = card.ShowGrokActions
+                    ? $"Test message sent at {DateTime.Now:t}, but Grok still couldn't report usage."
+                    : null;
+            }
+        }
+        finally
+        {
+            card.IsGrokActionRunning = false;
+        }
+    }
+
+    /// <summary>Opens <c>grok login</c> in its own console window; signing in is interactive.</summary>
+    public void StartGrokSignIn(ProviderViewModel card)
+    {
+        card.GrokActionStatus = GrokCli.StartSignIn()
+            ? "Finish signing in in the Grok window, then send a test message."
+            : "Grok Build isn't installed on this PC.";
+    }
 
     /// <summary>
     /// Whether this machine can protect a secret well enough to store one, tested by

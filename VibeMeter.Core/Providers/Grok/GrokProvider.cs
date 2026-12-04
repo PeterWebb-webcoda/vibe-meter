@@ -15,30 +15,70 @@ public sealed class GrokProvider : IUsageProvider
     private const string SettingsUrl = "https://cli-chat-proxy.grok.com/v1/settings";
     // xAI describes the free limit as a rolling 24-hour window.
     private static readonly TimeSpan FreeWindow = TimeSpan.FromHours(24);
-    private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false })
-    {
-        Timeout = TimeSpan.FromSeconds(10)
-    };
+    private static readonly HttpClient Client = SharedHttp.CreateClient(TimeSpan.FromSeconds(10), allowAutoRedirect: false);
 
     private readonly Func<Task<string?>> _readAccessToken;
     private readonly HttpClient _client;
 
-    private readonly Func<Task<DateTimeOffset?>> _readLimitHit;
+    private readonly Func<Task<GrokUsage?>> _readUsage;
+    private readonly GrokLastReading _lastReading;
 
-    public GrokProvider() : this(GrokAuth.ReadAccessTokenAsync, Client, GrokUsageLog.ReadFreeLimitHitAsync) { }
+    public GrokProvider() : this(GrokAuth.ReadAccessTokenAsync, Client, GrokUsageLog.ReadAsync, GrokLastReading.Default) { }
 
     internal GrokProvider(Func<Task<string?>> readAccessToken, HttpClient client,
-        Func<Task<DateTimeOffset?>> readLimitHit)
+        Func<Task<GrokUsage?>> readUsage, GrokLastReading? lastReading = null)
     {
         _readAccessToken = readAccessToken;
         _client = client;
-        _readLimitHit = readLimitHit;
+        _readUsage = readUsage;
+        _lastReading = lastReading ?? new GrokLastReading(path: null);
     }
 
     public string Id => "grok";
     public string DisplayName => "Grok";
 
+    /// <summary>
+    /// The current reading, or, when it fails, the last good one with the reason it could
+    /// not be refreshed shown beneath it.
+    /// </summary>
     public async Task<ProviderUsage> FetchAsync()
+    {
+        var usage = await FetchCurrentAsync();
+
+        if (usage is { State: ProviderState.Ok, Gauges.Count: > 0 })
+        {
+            _lastReading.Save(new GrokReading(DateTimeOffset.Now, usage.PlanLabel, usage.Gauges));
+            return usage;
+        }
+
+        return usage.State is ProviderState.NotConfigured or ProviderState.Error && _lastReading.Read() is { } last
+            ? LastKnown(last, usage.ErrorMessage ?? "Grok could not read usage limits.")
+            : usage;
+    }
+
+    /// <summary>
+    /// The last good reading, marked as such. It carries when it was observed, so the publisher
+    /// treats it as the old reading it is instead of a fresh one that could mask another
+    /// machine's newer figures, and the card's status line reads "Stale" once it is an hour old.
+    /// </summary>
+    private ProviderUsage LastKnown(GrokReading last, string reason) => new()
+    {
+        ProviderId = Id,
+        DisplayName = DisplayName,
+        State = ProviderState.Ok,
+        PlanLabel = last.PlanLabel,
+        Gauges = last.Gauges,
+        ErrorMessage = reason,
+        Notice = $"{reason} Showing the last reading, from {FormatObserved(last.ObservedAt.LocalDateTime)}.",
+        SourceObservedAt = last.ObservedAt,
+        SourceLabel = "last reading",
+        SourceDiagnostic = reason
+    };
+
+    private static string FormatObserved(DateTime at) =>
+        at.Date == DateTime.Today ? $"{at:h:mm tt}" : $"{at:MMM d, h:mm tt}";
+
+    private async Task<ProviderUsage> FetchCurrentAsync()
     {
         try
         {
@@ -96,13 +136,29 @@ public sealed class GrokProvider : IUsageProvider
     }
 
     /// <summary>
-    /// xAI reports no figure for the Free plan. The one thing known is that the limit was hit,
-    /// when the Grok CLI on this machine logged it within the last window.
+    /// xAI reports no figure for the Free plan, so what is left is worked out from what the
+    /// Grok CLI on this machine logged: 0% after a refusal, otherwise an estimate from the
+    /// tokens of the last window.
     /// </summary>
     private async Task<ProviderUsage> FreeUsageAsync()
     {
-        var hit = await _readLimitHit();
-        var recent = hit is { } at && DateTimeOffset.Now - at < FreeWindow;
+        var usage = await _readUsage();
+        var now = DateTimeOffset.Now;
+        UsageGauge? gauge = null;
+
+        if (usage?.LimitHit is { } hit && now - hit < FreeWindow)
+        {
+            gauge = FreeGauge("Free (24h)", FormatHit(hit.LocalDateTime), 0, hit + FreeWindow,
+                "Grok's free limit was hit on this machine. The reset time is an estimate: 24 hours after the hit, by which time the usage counted has rolled off. It may free up sooner.");
+        }
+        else if (usage is not null)
+        {
+            var calls = usage.Calls.Where(call => now - call.At < FreeWindow).ToList();
+            var left = 100 - 100.0 * calls.Sum(call => call.Tokens) / usage.Limit;
+            gauge = FreeGauge("Free (est.)", "this PC only", (int)Math.Round(Math.Clamp(left, 0, 100)),
+                calls.Count > 0 ? calls.Max(call => call.At) + FreeWindow : null,
+                "An estimate from the tokens Grok used on this machine in the last 24 hours. xAI doesn't report free-plan usage, and use elsewhere isn't counted. The reset time is when all of it has rolled off.");
+        }
 
         return new ProviderUsage
         {
@@ -110,14 +166,13 @@ public sealed class GrokProvider : IUsageProvider
             DisplayName = DisplayName,
             State = ProviderState.Ok,
             PlanLabel = "Free",
-            Gauges = recent
-                ? [new UsageGauge("free-usage", "Free (24h)", FormatHit(hit!.Value.LocalDateTime), 0, (hit.Value + FreeWindow).LocalDateTime,
-                    "Grok's free limit was hit on this machine. The reset time is an estimate: 24 hours after the hit, by which time the usage counted has rolled off. It may free up sooner.",
-                    (int)FreeWindow.TotalSeconds)]
-                : [],
-            Notice = recent ? null : "xAI doesn't report free-plan usage. This shows 0% after Grok on this machine hits the limit."
+            Gauges = gauge is null ? [] : [gauge],
+            Notice = gauge is null ? "xAI doesn't report free-plan usage, and there is no Grok log on this machine to estimate it from." : null
         };
     }
+
+    private static UsageGauge FreeGauge(string title, string subtitle, int remaining, DateTimeOffset? resetAt, string tooltip) =>
+        new("free-usage", title, subtitle, remaining, resetAt?.LocalDateTime, tooltip, (int)FreeWindow.TotalSeconds);
 
     private static string FormatHit(DateTime hit) =>
         hit.Date == DateTime.Today ? $"limit hit {hit:h:mm tt}" : $"limit hit {hit:MMM d, h:mm tt}";
