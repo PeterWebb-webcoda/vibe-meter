@@ -373,6 +373,10 @@ public sealed partial class ProviderViewModel : ObservableObject
 
     private static string DeriveStatusText(ProviderUsage usage) => usage.State switch
     {
+        ProviderState.Ok when usage.ErrorMessage is not null
+                             && usage.SourceObservedAt is { } observed
+                             && DateTimeOffset.Now - observed > TimeSpan.FromHours(1)
+                                    => $"Stale · read {observed.LocalDateTime:MMM d, h:mm tt}",
         ProviderState.Ok            => usage.ErrorMessage is not null ? "Updated (partial)" : $"Updated {usage.FetchedAt:t}",
         ProviderState.NotConfigured => "Not configured",
         ProviderState.Error         => "Error",
