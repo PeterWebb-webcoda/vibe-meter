@@ -21,7 +21,7 @@ public sealed class MultiAccountMappingTests
     [Fact]
     public void AReportsOwnAccountLabel_WinsOverTheMachineLabel()
     {
-        var mapper = new SnapshotMapper(AccountLabels.Create("webcoda", null));
+        var mapper = new SnapshotMapper(AccountLabels.Create("work", null));
 
         var provider = mapper.Map([Usage("claude", label: "personal")], ObservedAt).Request.Providers!.Single();
 
@@ -31,11 +31,11 @@ public sealed class MultiAccountMappingTests
     [Fact]
     public void AReportWithoutALabel_StillUsesTheMachineLabel()
     {
-        var mapper = new SnapshotMapper(AccountLabels.Create("webcoda", null));
+        var mapper = new SnapshotMapper(AccountLabels.Create("work", null));
 
         var provider = mapper.Map([Usage("claude")], ObservedAt).Request.Providers!.Single();
 
-        Assert.Equal("webcoda", provider.AccountLabel);
+        Assert.Equal("work", provider.AccountLabel);
     }
 
     [Fact]
@@ -49,11 +49,11 @@ public sealed class MultiAccountMappingTests
     [Fact]
     public void AnInvalidReportLabel_FallsBackToTheMachineLabel_WithAWarningThatDoesNotQuoteIt()
     {
-        var mapper = new SnapshotMapper(AccountLabels.Create("webcoda", null));
+        var mapper = new SnapshotMapper(AccountLabels.Create("work", null));
 
         var mapped = mapper.Map([Usage("claude", label: "/home/someone/.claude_personal")], ObservedAt);
 
-        Assert.Equal("webcoda", mapped.Request.Providers!.Single().AccountLabel);
+        Assert.Equal("work", mapped.Request.Providers!.Single().AccountLabel);
         var warning = Assert.Single(mapped.Warnings);
         Assert.Contains("invalid account label", warning);
         Assert.DoesNotContain(".claude_personal", warning);
@@ -63,11 +63,11 @@ public sealed class MultiAccountMappingTests
     [Fact]
     public void LabelFor_AppliesTheSamePrecedenceTheMappingDoes()
     {
-        var mapper = new SnapshotMapper(AccountLabels.Create("webcoda", null));
+        var mapper = new SnapshotMapper(AccountLabels.Create("work", null));
 
         Assert.Equal("personal", mapper.LabelFor(Usage("claude", label: "personal")));
-        Assert.Equal("webcoda", mapper.LabelFor(Usage("claude")));
-        Assert.Equal("webcoda", mapper.LabelFor(Usage("claude", label: "Not Valid")));
+        Assert.Equal("work", mapper.LabelFor(Usage("claude")));
+        Assert.Equal("work", mapper.LabelFor(Usage("claude", label: "Not Valid")));
         Assert.Null(new SnapshotMapper().LabelFor(Usage("claude")));
     }
 
@@ -76,7 +76,7 @@ public sealed class MultiAccountMappingTests
     [Fact]
     public void WithOneReportPerProvider_MapDocuments_IsByteIdenticalToMap()
     {
-        var mapper = new SnapshotMapper(AccountLabels.Create("webcoda", null));
+        var mapper = new SnapshotMapper(AccountLabels.Create("work", null));
         IReadOnlyList<ProviderUsage> usages = [Usage("claude"), Usage("codex"), Usage("google", state: ProviderState.NotConfigured)];
 
         var single = mapper.Map(usages, ObservedAt);
@@ -92,12 +92,12 @@ public sealed class MultiAccountMappingTests
         var mapper = new SnapshotMapper();
 
         var documents = mapper.MapDocuments(
-            [Usage("claude", label: "webcoda"), Usage("codex"), Usage("claude", label: "personal")],
+            [Usage("claude", label: "work"), Usage("codex"), Usage("claude", label: "personal")],
             ObservedAt);
 
         Assert.Equal(2, documents.Count);
         Assert.Equal(
-            [("claude", "webcoda"), ("codex", null)],
+            [("claude", "work"), ("codex", null)],
             documents[0].Request.Providers!.Select(provider => (provider.ProviderId, provider.AccountLabel)));
         Assert.Equal(
             [("claude", "personal")],
@@ -144,7 +144,7 @@ public sealed class MultiAccountMappingTests
     {
         // Published unlabelled — or under the machine label — it would overwrite the
         // primary's account on the server.
-        var mapper = new SnapshotMapper(AccountLabels.Create("webcoda", null));
+        var mapper = new SnapshotMapper(AccountLabels.Create("work", null));
 
         var documents = mapper.MapDocuments([Usage("claude"), Usage("claude")], ObservedAt);
 
@@ -170,9 +170,9 @@ public sealed class MultiAccountMappingTests
     {
         // The primary is unlabelled itself but publishes under the machine label, so a further
         // report naming that same label would overwrite it.
-        var mapper = new SnapshotMapper(AccountLabels.Create("webcoda", null));
+        var mapper = new SnapshotMapper(AccountLabels.Create("work", null));
 
-        var documents = mapper.MapDocuments([Usage("claude"), Usage("claude", label: "webcoda")], ObservedAt);
+        var documents = mapper.MapDocuments([Usage("claude"), Usage("claude", label: "work")], ObservedAt);
 
         Assert.Single(documents);
         Assert.Single(documents[0].Request.Providers!);
@@ -215,7 +215,7 @@ public sealed class MultiAccountMappingTests
         var homeKey = AccountKey.Derive("claude", "org-2", "account-home");
 
         var documents = new SnapshotMapper().MapDocuments(
-            [Usage("claude", label: "webcoda", accountKey: workKey), Usage("claude", label: "personal", accountKey: homeKey)],
+            [Usage("claude", label: "work", accountKey: workKey), Usage("claude", label: "personal", accountKey: homeKey)],
             ObservedAt);
 
         Assert.Equal(workKey, documents[0].Request.Providers!.Single().AccountKey);
@@ -305,13 +305,13 @@ public sealed class AccountLabelsProviderLabelsTests
     [Fact]
     public void WithProviderLabels_ReturnsANewInstance_AndLeavesTheOriginalAlone()
     {
-        var original = AccountLabels.Create("webcoda", null);
+        var original = AccountLabels.Create("work", null);
 
-        var extended = original.WithProviderLabels("claude", ["webcoda", "personal"]);
+        var extended = original.WithProviderLabels("claude", ["work", "personal"]);
 
         Assert.NotSame(original, extended);
-        Assert.Equal(["webcoda"], original.LocalLabelsFor("claude").Order());
-        Assert.Equal(["personal", "webcoda"], extended.LocalLabelsFor("claude").Order());
+        Assert.Equal(["work"], original.LocalLabelsFor("claude").Order());
+        Assert.Equal(["personal", "work"], extended.LocalLabelsFor("claude").Order());
     }
 
     [Fact]
@@ -320,9 +320,9 @@ public sealed class AccountLabelsProviderLabelsTests
         // Every Claude report carries its own label once a folder list is configured, so the
         // machine label is never published for Claude and must not hide another machine's
         // account that happens to use it.
-        var labels = AccountLabels.Create("home", null).WithProviderLabels("claude", ["webcoda", "personal"]);
+        var labels = AccountLabels.Create("home", null).WithProviderLabels("claude", ["work", "personal"]);
 
-        Assert.Equal(["personal", "webcoda"], labels.LocalLabelsFor("claude").Order());
+        Assert.Equal(["personal", "work"], labels.LocalLabelsFor("claude").Order());
         Assert.Equal(["home"], labels.LocalLabelsFor("codex"));
     }
 
@@ -356,10 +356,10 @@ public sealed class AccountLabelsProviderLabelsTests
     public void FoldingTwice_AddsToTheLabelsAlreadyThere_WithoutDuplicates()
     {
         var labels = AccountLabels.None
-            .WithProviderLabels("Claude", ["webcoda"])
-            .WithProviderLabels("claude", ["webcoda", "personal"]);
+            .WithProviderLabels("Claude", ["work"])
+            .WithProviderLabels("claude", ["work", "personal"]);
 
-        Assert.Equal(["personal", "webcoda"], labels.LocalLabelsFor("CLAUDE").Order());
+        Assert.Equal(["personal", "work"], labels.LocalLabelsFor("CLAUDE").Order());
     }
 
     [Fact]
@@ -371,9 +371,9 @@ public sealed class AccountLabelsProviderLabelsTests
     [Fact]
     public void LocalLabelsFor_HonoursAPerProviderOverride()
     {
-        var labels = AccountLabels.Create("webcoda", [new("codex", "shared")]);
+        var labels = AccountLabels.Create("work", [new("codex", "shared")]);
 
         Assert.Equal(["shared"], labels.LocalLabelsFor("codex"));
-        Assert.Equal(["webcoda"], labels.LocalLabelsFor("claude"));
+        Assert.Equal(["work"], labels.LocalLabelsFor("claude"));
     }
 }

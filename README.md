@@ -95,10 +95,10 @@ When two machines publish the same provider from **different accounts** (say, a 
 Claude on a Windows PC and a personal Claude on a Linux box), give each machine an
 account label so the companion app shows them side by side instead of flipping between
 them. A label is 1–32 lowercase letters, digits and hyphens, starting with a letter
-(`^[a-z][a-z0-9-]{0,31}$`), e.g. `webcoda` or `personal`.
+(`^[a-z][a-z0-9-]{0,31}$`), e.g. `work` or `personal`.
 
 Set a default for the machine, plus optional per-provider exceptions (e.g. default
-`webcoda`, but `codex` → `shared`). With no label configured nothing changes: the
+`work`, but `codex` → `shared`). With no label configured nothing changes: the
 snapshot is byte-for-byte what it was before. An invalid label is ignored with a warning
 in the log, and that provider publishes unlabelled (or with the machine default, for an
 invalid override) — it never stops publishing.
@@ -107,7 +107,7 @@ With a label, each provider object in the snapshot gains two optional fields:
 
 ```json
 { "providerId": "claude", "state": "available", "planLabel": "Claude Max 5x",
-  "gauges": [ ... ], "accountLabel": "webcoda", "accountKey": "3f9c0a1b7d2e4c58" }
+  "gauges": [ ... ], "accountLabel": "work", "accountKey": "3f9c0a1b7d2e4c58" }
 ```
 
 `accountKey` is the first 16 hex characters of a salted SHA-256 over the provider id and
@@ -121,7 +121,7 @@ any published plan label (the Google card still shows it locally).
 exceptions are edited in `%APPDATA%\VibeMeter\settings.json`:
 
 ```json
-"PublishAccountLabel": "webcoda",
+"PublishAccountLabel": "work",
 "PublishAccountLabelOverrides": { "codex": "shared" }
 ```
 
@@ -148,7 +148,7 @@ pointed at an old API for long. An unlabelled syncer works against either API ve
 Claude Code keeps each sign-in in its own folder: `~/.claude` by default, and any other
 folder you start it with through `CLAUDE_CONFIG_DIR` (e.g. `~/.claude_personal`). List
 each folder with the label its account publishes under, and Vibe Meter reads all of them:
-one card per folder (`Claude Code · Webcoda`, `Claude Code · Personal`), each with its own
+one card per folder (`Claude Code · Work`, `Claude Code · Personal`), each with its own
 on/off toggle, published as its own account.
 
 The list is `folder=label` entries, one per line (commas and semicolons also separate
@@ -161,7 +161,7 @@ warning — never fatal. Leave the list empty for today's behaviour: one card fo
 **Tray apps (Windows and Linux).** Settings → **Claude Code folders**:
 
 ```text
-~/.claude=webcoda
+~/.claude=work
 ~/.claude_personal=personal
 ```
 
@@ -172,11 +172,11 @@ its own.
 **Headless agent.** Set `VIBEMETER_CLAUDE_ACCOUNTS` in the same place as the other variables:
 
 ```ini
-VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=webcoda,~/.claude_personal=personal
+VIBEMETER_CLAUDE_ACCOUNTS=~/.claude=work,~/.claude_personal=personal
 ```
 
 - **Use the same label for the same account on every machine.** The label is how the
-  companion app tells accounts apart, so in the example above the work account is `webcoda`
+  companion app tells accounts apart, so in the example above the work account is `work`
   on every machine it is signed in on, and the personal one `personal`.
 - **Removing a folder does not retract it.** The collection API keeps each account's latest
   reading and only updates the accounts a snapshot mentions, so a folder you take off the

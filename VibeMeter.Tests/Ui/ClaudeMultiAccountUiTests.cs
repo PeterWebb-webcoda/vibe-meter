@@ -16,7 +16,7 @@ using Xunit;
 namespace VibeMeter.Tests.Ui;
 
 /// <summary>
-/// Two Claude Code folders in the tray apps — <c>~/.claude</c> as <c>webcoda</c> and
+/// Two Claude Code folders in the tray apps — <c>~/.claude</c> as <c>work</c> and
 /// <c>~/.claude_personal</c> as <c>personal</c> — shown as two cards, each fetched through
 /// its own provider, each with its own enable toggle, and with other machines' accounts
 /// drawn once after the whole Claude group.
@@ -52,14 +52,14 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
     {
         var registry = new ProviderRegistry(claudeAccounts:
         [
-            new ClaudeAccountSpec(Folder("work"), "webcoda"),
+            new ClaudeAccountSpec(Folder("work"), "work"),
             new ClaudeAccountSpec(Folder("personal"), "personal"),
         ]);
 
         var work = Assert.IsType<ClaudeProvider>(registry.Providers[0]);
         var personal = Assert.IsType<ClaudeProvider>(registry.Providers[1]);
         Assert.Equal("claude", work.InstanceKey);
-        Assert.Equal("webcoda", work.AccountLabel);
+        Assert.Equal("work", work.AccountLabel);
         Assert.Equal("claude@personal", personal.InstanceKey);
         Assert.Equal("personal", personal.AccountLabel);
         Assert.Equal(Folder("personal"), personal.Folder.ConfigDir);
@@ -91,7 +91,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
     {
         Assert.Throws<ArgumentException>(() => ProviderRegistry.From(
         [
-            new StubProvider("claude", "Claude Code", "claude", "webcoda"),
+            new StubProvider("claude", "Claude Code", "claude", "work"),
             new StubProvider("claude", "Claude Code", "claude", "personal"),
         ]));
     }
@@ -101,7 +101,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
     {
         var service = Service();
         var settings = new SettingsData();
-        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "work" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("personal"), Label = "personal" });
         service.Save(settings);
 
@@ -123,11 +123,11 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         Assert.Equal(2, claudeCards.Count);
 
         Assert.Equal(new[] { "claude", "claude@personal" }, claudeCards.Select(c => c.Key).ToArray());
-        Assert.Equal(new[] { "webcoda", "personal" }, claudeCards.Select(c => c.AccountLabel).ToArray());
+        Assert.Equal(new[] { "work", "personal" }, claudeCards.Select(c => c.AccountLabel).ToArray());
         Assert.Equal(
-            new[] { "Claude Code · Webcoda", "Claude Code · Personal" },
+            new[] { "Claude Code · Work", "Claude Code · Personal" },
             claudeCards.Select(c => c.Title).ToArray());
-        Assert.Equal(new[] { "Claude · Webcoda", "Claude · Personal" }, claudeCards.Select(c => c.ShortName).ToArray());
+        Assert.Equal(new[] { "Claude · Work", "Claude · Personal" }, claudeCards.Select(c => c.ShortName).ToArray());
 
         // The bare provider name and id stay put: accents and remote titles depend on them.
         Assert.All(claudeCards, card => Assert.Equal("Claude Code", card.DisplayName));
@@ -163,7 +163,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         Assert.Equal(1, personal.Calls);
 
         var claudeCards = main.Providers.Where(card => card.Id == "claude").ToList();
-        Assert.Equal("Plan of webcoda", claudeCards[0].PlanLabel);
+        Assert.Equal("Plan of work", claudeCards[0].PlanLabel);
         Assert.Equal("Plan of personal", claudeCards[1].PlanLabel);
         Assert.Equal(new[] { 11, 22 }, claudeCards.Select(c => c.PrimaryPercent).ToArray());
     }
@@ -206,7 +206,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         var claudeToggles = window.ProviderToggles.Where(t => t.Id.StartsWith("claude", StringComparison.Ordinal)).ToList();
         Assert.Equal(new[] { "claude", "claude@personal" }, claudeToggles.Select(t => t.Id).ToArray());
         Assert.Equal(
-            new[] { "Claude Code · Webcoda", "Claude Code · Personal" },
+            new[] { "Claude Code · Work", "Claude Code · Personal" },
             claudeToggles.Select(t => t.DisplayName).ToArray());
 
         claudeToggles[1].IsEnabled = false;
@@ -247,7 +247,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         service.Save(settings);
 
         var window = new SettingsViewModel(StubMain(service), service);
-        window.PublishAccountLabel = "webcoda";
+        window.PublishAccountLabel = "work";
         window.Save();
 
         var saved = Assert.Single(service.Load().ClaudeAccounts);
@@ -264,11 +264,11 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
 
         var labels = TrayPublishing.AccountLabelsFrom(settings,
         [
-            new ClaudeAccountSpec(Folder("work"), "webcoda"),
+            new ClaudeAccountSpec(Folder("work"), "work"),
             new ClaudeAccountSpec(Folder("personal"), "personal"),
         ]);
 
-        Assert.True(labels.LocalLabelsFor("claude").SetEquals(["webcoda", "personal"]));
+        Assert.True(labels.LocalLabelsFor("claude").SetEquals(["work", "personal"]));
     }
 
     // ------------------------------------------------------------- remote cards
@@ -306,7 +306,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         main.ApplyRemoteAccounts(
         [
             Remote("claude", "personal"), // this machine's own second folder, read back
-            Remote("claude", "webcoda"),  // this machine's own first folder, read back
+            Remote("claude", "work"),  // this machine's own first folder, read back
             Remote("claude", "home"),
         ]);
 
@@ -321,7 +321,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
     {
         var service = Service();
         var settings = new SettingsData();
-        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "work" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("personal"), Label = "personal" });
         service.Save(settings);
 
@@ -330,12 +330,12 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         Assert.Equal(
             ClaudeAccountList.Format(
             [
-                new ClaudeAccountSpec(Folder("work"), "webcoda"),
+                new ClaudeAccountSpec(Folder("work"), "work"),
                 new ClaudeAccountSpec(Folder("personal"), "personal"),
             ]),
             window.ClaudeAccountsText);
         Assert.Equal(
-            new[] { new ClaudeAccountSpec(Folder("work"), "webcoda"), new ClaudeAccountSpec(Folder("personal"), "personal") },
+            new[] { new ClaudeAccountSpec(Folder("work"), "work"), new ClaudeAccountSpec(Folder("personal"), "personal") },
             ClaudeAccountList.Parse(window.ClaudeAccountsText).Accounts.ToArray());
     }
 
@@ -346,12 +346,12 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         var main = StubMain(service);
         var window = new SettingsViewModel(main, service);
 
-        window.ClaudeAccountsText = $"{Folder("work")}=webcoda\n{Folder("personal")}=personal";
+        window.ClaudeAccountsText = $"{Folder("work")}=work\n{Folder("personal")}=personal";
         window.Save();
 
         var saved = service.Load().ClaudeAccounts;
         Assert.Equal(new[] { Folder("work"), Folder("personal") }, saved.Select(a => a.ConfigDir).ToArray());
-        Assert.Equal(new[] { "webcoda", "personal" }, saved.Select(a => a.Label).ToArray());
+        Assert.Equal(new[] { "work", "personal" }, saved.Select(a => a.Label).ToArray());
 
         var reopened = new SettingsViewModel(main, service);
         Assert.Equal(
@@ -368,10 +368,10 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         // Split on the LAST '=', so a folder containing '=' still works; a bad label, a
         // duplicate folder and a duplicate label are each skipped with a warning.
         window.ClaudeAccountsText = string.Join("\n",
-            $"{Folder("a=b")}=webcoda",
+            $"{Folder("a=b")}=work",
             $"{Folder("bad")}=Not Valid",
             $"{Folder("a=b")}=other",
-            $"{Folder("third")}=webcoda",
+            $"{Folder("third")}=work",
             $"{Folder("personal")}=personal");
 
         Assert.Contains("Not Valid", window.ClaudeAccountsStatusText);
@@ -383,7 +383,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
 
         var saved = service.Load().ClaudeAccounts;
         Assert.Equal(new[] { Folder("a=b"), Folder("personal") }, saved.Select(a => a.ConfigDir).ToArray());
-        Assert.Equal(new[] { "webcoda", "personal" }, saved.Select(a => a.Label).ToArray());
+        Assert.Equal(new[] { "work", "personal" }, saved.Select(a => a.Label).ToArray());
     }
 
     [Fact]
@@ -394,9 +394,9 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         {
             PublishEnabled = true,
             PublishApiBaseUrl = "https://example.invalid",
-            PublishAccountLabel = "webcoda",
+            PublishAccountLabel = "work",
         };
-        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "work" });
         settings.PublishAccountLabelOverrides["codex"] = "shared";
         service.Save(settings);
 
@@ -408,7 +408,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         Assert.Empty(after.ClaudeAccounts);
         Assert.True(after.PublishEnabled);
         Assert.Equal("https://example.invalid", after.PublishApiBaseUrl);
-        Assert.Equal("webcoda", after.PublishAccountLabel);
+        Assert.Equal("work", after.PublishAccountLabel);
         Assert.Equal("shared", after.PublishAccountLabelOverrides["codex"]);
     }
 
@@ -422,7 +422,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
         var window = new SettingsViewModel(main, service);
         Assert.Equal("", window.ClaudeAccountsStatusText);
 
-        window.ClaudeAccountsText = $"{Folder("work")}=webcoda";
+        window.ClaudeAccountsText = $"{Folder("work")}=work";
         Assert.Contains("Restart Vibe Meter", window.ClaudeAccountsStatusText);
 
         window.ClaudeAccountsText = "";
@@ -434,7 +434,7 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
     {
         var service = Service();
         var settings = new SettingsData();
-        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "work" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("personal"), Label = "personal" });
         service.Save(settings);
 
@@ -450,17 +450,17 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
     public void HandEditedSettings_AreValidatedAgain_AndUnusableEntriesSkippedWithAWarning()
     {
         var settings = new SettingsData();
-        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "work" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("x"), Label = "UPPER" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = "  ", Label = "blank" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work") + Path.DirectorySeparatorChar, Label = "again" });
-        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("other"), Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("other"), Label = "work" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("a,b"), Label = "personal" });
 
         var accounts = settings.ResolveClaudeAccounts(out var warnings);
 
         Assert.Equal(
-            new[] { new ClaudeAccountSpec(Folder("work"), "webcoda"), new ClaudeAccountSpec(Folder("a,b"), "personal") },
+            new[] { new ClaudeAccountSpec(Folder("work"), "work"), new ClaudeAccountSpec(Folder("a,b"), "personal") },
             accounts.ToArray());
         Assert.Equal(4, warnings.Count);
     }
@@ -469,12 +469,12 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
     public void PublishingLabels_TreatEveryConfiguredClaudeLabelAsThisMachinesOwn()
     {
         var settings = new SettingsData { PublishAccountLabel = "machine" };
-        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "webcoda" });
+        settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("work"), Label = "work" });
         settings.ClaudeAccounts.Add(new ClaudeAccountSetting { ConfigDir = Folder("personal"), Label = "personal" });
 
         var labels = TrayPublishing.AccountLabelsFrom(settings);
 
-        Assert.True(labels.LocalLabelsFor("claude").SetEquals(["webcoda", "personal"]));
+        Assert.True(labels.LocalLabelsFor("claude").SetEquals(["work", "personal"]));
         Assert.Equal("machine", labels.For("codex"));
     }
 
@@ -492,12 +492,12 @@ public sealed class ClaudeMultiAccountUiTests : IDisposable
     // ------------------------------------------------------------- helpers
 
     /// <summary>
-    /// A main view model over two stub Claude instances (webcoda primary, personal second)
+    /// A main view model over two stub Claude instances (work primary, personal second)
     /// and a stub Codex — never the real providers.
     /// </summary>
     private (MainViewModel Main, StubProvider Work, StubProvider Personal) TwoClaudeFolders(SettingsService? service = null)
     {
-        var work = new StubProvider("claude", "Claude Code", "claude", "webcoda", percent: 11);
+        var work = new StubProvider("claude", "Claude Code", "claude", "work", percent: 11);
         var personal = new StubProvider("claude", "Claude Code", "claude@personal", "personal", percent: 22);
         var codex = new StubProvider("codex", "Codex", "codex", null, percent: 33);
 

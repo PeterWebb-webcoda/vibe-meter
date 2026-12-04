@@ -62,7 +62,7 @@ public class SettingsData
     public string PublishScope { get; set; } = "";
 
     /// <summary>
-    /// This machine's account label for publishing, e.g. <c>webcoda</c> or <c>personal</c>:
+    /// This machine's account label for publishing, e.g. <c>work</c> or <c>personal</c>:
     /// lowercase letters, digits and hyphens, starting with a letter, at most 32. Blank
     /// publishes no label (the default). Lets the companion app keep two accounts of one
     /// provider - a work Claude here, a personal one elsewhere - apart.
@@ -85,7 +85,7 @@ public class SettingsData
 
     /// <summary>
     /// The Claude Code configuration folders this machine reads, each with the account label
-    /// it publishes under — e.g. <c>~/.claude</c> as <c>webcoda</c> and
+    /// it publishes under — e.g. <c>~/.claude</c> as <c>work</c> and
     /// <c>~/.claude_personal</c> as <c>personal</c>. One card per entry, in this order.
     /// </summary>
     /// <remarks>

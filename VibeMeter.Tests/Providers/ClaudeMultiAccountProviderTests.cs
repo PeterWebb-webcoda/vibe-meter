@@ -58,7 +58,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
     [Fact]
     public void ThePrimaryInstanceKeepsTheBareKey_AndEveryOtherIsKeyedByItsLabel()
     {
-        var work = new ClaudeProvider(ClaudeConfigFolder.ForDirectory(Folder("work")), "webcoda", isPrimary: true);
+        var work = new ClaudeProvider(ClaudeConfigFolder.ForDirectory(Folder("work")), "work", isPrimary: true);
         var personal = new ClaudeProvider(ClaudeConfigFolder.ForDirectory(Folder("personal")), "personal", isPrimary: false);
         var unconfigured = new ClaudeProvider();
 
@@ -66,7 +66,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         Assert.Equal("claude@personal", personal.InstanceKey);
         Assert.Equal("claude", unconfigured.InstanceKey);
         Assert.Null(unconfigured.AccountLabel);
-        Assert.Equal("webcoda", work.AccountLabel);
+        Assert.Equal("work", work.AccountLabel);
 
         // The published identity does not change with the folder.
         Assert.All(new[] { work, personal, unconfigured }, p =>
@@ -103,12 +103,12 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
     [Fact]
     public void AFolderList_BuildsOneProviderPerEntryInOrder_AndNoListBuildsTodaysSingleProvider()
     {
-        var (accounts, _) = ClaudeAccountList.Parse($"{Folder("work")}=webcoda\n{Folder("personal")}=personal");
+        var (accounts, _) = ClaudeAccountList.Parse($"{Folder("work")}=work\n{Folder("personal")}=personal");
 
         var providers = ClaudeProvider.ForAccounts(accounts);
 
         Assert.Equal(["claude", "claude@personal"], providers.Select(p => p.InstanceKey));
-        Assert.Equal(["webcoda", "personal"], providers.Select(p => p.AccountLabel));
+        Assert.Equal(["work", "personal"], providers.Select(p => p.AccountLabel));
         Assert.Equal(accounts[1].ConfigDir, providers[1].Folder.ConfigDir);
 
         var single = Assert.Single(ClaudeProvider.ForAccounts([]));
@@ -131,7 +131,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         WriteTranscript(workDir, "msg_work", inputTokens: 1_000, outputTokens: 100);
         WriteTranscript(personalDir, "msg_personal", inputTokens: 5_000, outputTokens: 500);
 
-        var work = Provider(workDir, "webcoda", isPrimary: true);
+        var work = Provider(workDir, "work", isPrimary: true);
         var personal = Provider(personalDir, "personal", isPrimary: false);
 
         // Cost arrives one poll late by design: the first poll starts each instance's own
@@ -153,7 +153,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         Assert.Equal(ClaudeProvider.DeriveAccountKey(PersonalOrg, PersonalAccount), personalUsage.AccountKey);
         Assert.NotEqual(workUsage.AccountKey, personalUsage.AccountKey);
 
-        Assert.Equal(("claude", "webcoda", "claude"), (workUsage.ProviderId, workUsage.AccountLabel, workUsage.InstanceKey));
+        Assert.Equal(("claude", "work", "claude"), (workUsage.ProviderId, workUsage.AccountLabel, workUsage.InstanceKey));
         Assert.Equal(("claude", "personal", "claude@personal"), (personalUsage.ProviderId, personalUsage.AccountLabel, personalUsage.InstanceKey));
     }
 
@@ -184,7 +184,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         WriteAccount(workDir, WorkOrg, WorkAccount);
         WriteAccount(personalDir, PersonalOrg, PersonalAccount);
 
-        var work = Provider(workDir, "webcoda", isPrimary: true, desktopHistory: history);
+        var work = Provider(workDir, "work", isPrimary: true, desktopHistory: history);
         var personal = Provider(personalDir, "personal", isPrimary: false, desktopHistory: history);
 
         var workUsage = await work.FetchAsync();
@@ -240,7 +240,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
 
         var gate = new ClaudeRateLimitGate();
         using var handler = new CountingHandler(() => RateLimited(retryAfterSeconds: 3505));
-        var work = Provider(workDir, "webcoda", isPrimary: true, handler: handler, gate: gate);
+        var work = Provider(workDir, "work", isPrimary: true, handler: handler, gate: gate);
         var personal = Provider(personalDir, "personal", isPrimary: false, handler: handler, gate: gate);
 
         var workUsage = await work.FetchAsync();
@@ -280,7 +280,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
                 """{ "five_hour": { "utilization": 12 }, "seven_day": { "utilization": 34 } }""",
                 Encoding.UTF8, "application/json"),
         });
-        var broken = Provider(brokenDir, "webcoda", isPrimary: true, handler: refusing, gate: gate);
+        var broken = Provider(brokenDir, "work", isPrimary: true, handler: refusing, gate: gate);
         var working = Provider(workingDir, "personal", isPrimary: false, handler: answering, gate: gate);
 
         var brokenUsage = await broken.FetchAsync();
@@ -334,7 +334,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         var dir = Folder("work");
         WriteAccount(dir, WorkOrg, WorkAccount);
         CopyCliCache(dir);
-        var provider = Provider(dir, "webcoda", isPrimary: true);
+        var provider = Provider(dir, "work", isPrimary: true);
 
         var signedIn = await provider.FetchAsync();
         Assert.Equal(ClaudeProvider.DeriveAccountKey(WorkOrg, WorkAccount), signedIn.AccountKey);

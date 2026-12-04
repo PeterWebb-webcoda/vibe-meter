@@ -49,7 +49,7 @@ public partial class SettingsViewModel : ObservableObject
 
     /// <summary>
     /// The Claude Code folders to read, as edited: one <c>folder=label</c> per line (commas
-    /// and semicolons also separate entries), e.g. <c>~/.claude=webcoda</c> and
+    /// and semicolons also separate entries), e.g. <c>~/.claude=work</c> and
     /// <c>~/.claude_personal=personal</c>. Empty reads just the default folder.
     /// </summary>
     /// <remarks>
@@ -120,7 +120,7 @@ public partial class SettingsViewModel : ObservableObject
         UpdateClaudeAccountsStatusText();
 
         // One toggle per CARD, keyed and named as the card is: two Claude folders get two
-        // toggles ("Claude Code · Webcoda", "Claude Code · Personal"), and the first keeps
+        // toggles ("Claude Code · Work", "Claude Code · Personal"), and the first keeps
         // the key "claude" so an existing user's toggle carries over.
         ProviderToggles.Clear();
         foreach (var card in _mainViewModel.Providers)

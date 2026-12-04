@@ -39,7 +39,7 @@ public static class ProviderNames
 
     /// <summary>
     /// "id" or "id (label)" — the bare form for lists such as the agent's startup line
-    /// (<c>claude (webcoda), claude (personal), codex</c>).
+    /// (<c>claude (work), claude (personal), codex</c>).
     /// </summary>
     public static string Short(string? providerId, string? accountLabel) =>
         string.IsNullOrWhiteSpace(accountLabel) ? $"{providerId}" : $"{providerId} ({accountLabel.Trim()})";

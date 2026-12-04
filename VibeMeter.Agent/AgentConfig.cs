@@ -60,7 +60,7 @@ public sealed record AgentConfig(Uri? ApiBaseUrl, TimeSpan Interval, string Queu
     /// <summary>
     /// The Claude Code folders this machine reads, each published as its own account, from
     /// <see cref="ClaudeAccountsVariable"/> (<c>folder=label</c> entries separated by commas,
-    /// semicolons or newlines — <c>~/.claude=webcoda,~/.claude_personal=personal</c>).
+    /// semicolons or newlines — <c>~/.claude=work,~/.claude_personal=personal</c>).
     /// </summary>
     /// <remarks>
     /// <para>

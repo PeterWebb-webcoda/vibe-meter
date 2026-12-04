@@ -2,7 +2,7 @@ namespace VibeMeter.Publishing;
 
 /// <summary>
 /// Which account label this machine publishes for each provider: a per-machine default plus
-/// optional per-provider overrides — e.g. default <c>webcoda</c>, with <c>codex</c> overridden
+/// optional per-provider overrides — e.g. default <c>work</c>, with <c>codex</c> overridden
 /// to <c>shared</c>. The collection API keys each provider's latest state by
 /// (user, provider, account), so two machines signed in to different accounts of one
 /// provider stop overwriting each other once each says which account it is.

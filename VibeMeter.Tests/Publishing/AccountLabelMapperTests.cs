@@ -56,7 +56,7 @@ public sealed class AccountLabelMapperTests
     public void Configured_EmitsLabelAndKey_AfterTheExistingFields()
     {
         var key = ClaudeKey();
-        var mapped = new SnapshotMapper(AccountLabels.Create("webcoda", null)).Map([Claude(accountKey: key)], FixedUtcNow);
+        var mapped = new SnapshotMapper(AccountLabels.Create("work", null)).Map([Claude(accountKey: key)], FixedUtcNow);
 
         using var document = JsonDocument.Parse(mapped.Json);
         var provider = document.RootElement.GetProperty("providers")[0];
@@ -64,7 +64,7 @@ public sealed class AccountLabelMapperTests
         Assert.Equal(
             ["providerId", "state", "planLabel", "gauges", "accountLabel", "accountKey"],
             provider.EnumerateObject().Select(p => p.Name).ToArray());
-        Assert.Equal("webcoda", provider.GetProperty("accountLabel").GetString());
+        Assert.Equal("work", provider.GetProperty("accountLabel").GetString());
         Assert.Equal(key, provider.GetProperty("accountKey").GetString());
         Assert.Empty(mapped.Warnings);
     }
@@ -72,23 +72,23 @@ public sealed class AccountLabelMapperTests
     [Fact]
     public void Configured_WithNoIdentifier_SendsTheLabelAlone()
     {
-        var json = new SnapshotMapper(AccountLabels.Create("webcoda", null)).Map([Usage("zai")], FixedUtcNow).Json;
+        var json = new SnapshotMapper(AccountLabels.Create("work", null)).Map([Usage("zai")], FixedUtcNow).Json;
 
         using var document = JsonDocument.Parse(json);
         var provider = document.RootElement.GetProperty("providers")[0];
 
-        Assert.Equal("webcoda", provider.GetProperty("accountLabel").GetString());
+        Assert.Equal("work", provider.GetProperty("accountLabel").GetString());
         Assert.False(provider.TryGetProperty("accountKey", out _));
     }
 
     [Fact]
     public void PerProviderOverride_WinsOverTheDefault_AndCanStandAlone()
     {
-        var withDefault = AccountLabels.Create("webcoda", new Dictionary<string, string> { ["Codex"] = "shared" });
+        var withDefault = AccountLabels.Create("work", new Dictionary<string, string> { ["Codex"] = "shared" });
         var overrideOnly = AccountLabels.Parse(null, "codex=shared");
 
         var mapped = Providers(new SnapshotMapper(withDefault).Map([Claude(), Usage("codex")], FixedUtcNow));
-        Assert.Equal("webcoda", mapped["claude"].GetProperty("accountLabel").GetString());
+        Assert.Equal("work", mapped["claude"].GetProperty("accountLabel").GetString());
         Assert.Equal("shared", mapped["codex"].GetProperty("accountLabel").GetString());
 
         var only = Providers(new SnapshotMapper(overrideOnly).Map([Claude(), Usage("codex")], FixedUtcNow));
@@ -98,7 +98,7 @@ public sealed class AccountLabelMapperTests
     }
 
     [Theory]
-    [InlineData("Webcoda")]
+    [InlineData("Work")]
     [InlineData("9lives")]
     [InlineData("-work")]
     [InlineData("has space")]
@@ -118,15 +118,15 @@ public sealed class AccountLabelMapperTests
     [Fact]
     public void InvalidOverride_FallsBackToTheDefault_AndMalformedEntriesAreWarned()
     {
-        var labels = AccountLabels.Parse("webcoda", "codex=Shared;nonsense; =x");
+        var labels = AccountLabels.Parse("work", "codex=Shared;nonsense; =x");
 
-        Assert.Equal("webcoda", labels.For("codex"));
+        Assert.Equal("work", labels.For("codex"));
         Assert.Equal(3, labels.Warnings.Count);
     }
 
     [Theory]
     [InlineData("a")]
-    [InlineData("webcoda")]
+    [InlineData("work")]
     [InlineData("personal-2")]
     [InlineData("abcdefghijklmnopqrstuvwxyz012345")] // 32 characters
     public void ValidLabels_AreAccepted(string label)
@@ -138,11 +138,11 @@ public sealed class AccountLabelMapperTests
     [Fact]
     public void MalformedProviderKey_IsDroppedWithoutQuotingIt()
     {
-        var mapped = new SnapshotMapper(AccountLabels.Create("webcoda", null))
+        var mapped = new SnapshotMapper(AccountLabels.Create("work", null))
             .Map([Claude(accountKey: FakeAccountUuid)], FixedUtcNow);
 
         Assert.DoesNotContain("accountKey", mapped.Json);
-        Assert.Contains("\"accountLabel\":\"webcoda\"", mapped.Json);
+        Assert.Contains("\"accountLabel\":\"work\"", mapped.Json);
         Assert.DoesNotContain(mapped.Warnings, w => w.Contains(FakeAccountUuid));
         Assert.DoesNotContain(FakeAccountUuid, mapped.Json);
     }
@@ -154,10 +154,10 @@ public sealed class AccountLabelMapperTests
             IdempotencyKey.For(new SnapshotMapper(labels).Map([Claude(accountKey: ClaudeKey())], FixedUtcNow).Json);
 
         var none = KeyFor(AccountLabels.None);
-        var work = KeyFor(AccountLabels.Create("webcoda", null));
+        var work = KeyFor(AccountLabels.Create("work", null));
         var personal = KeyFor(AccountLabels.Create("personal", null));
 
-        Assert.Equal(work, KeyFor(AccountLabels.Create("webcoda", null)));
+        Assert.Equal(work, KeyFor(AccountLabels.Create("work", null)));
         Assert.Equal(3, new[] { none, work, personal }.Distinct().Count());
     }
 
@@ -218,7 +218,7 @@ public sealed class AccountLabelMapperTests
     [Fact]
     public void NoRawIdentifierOrEmail_AppearsAnywhereInTheDocument()
     {
-        var labels = AccountLabels.Create("webcoda", null);
+        var labels = AccountLabels.Create("work", null);
         var mapped = new SnapshotMapper(labels).Map(
         [
             Claude(accountKey: ClaudeKey()),

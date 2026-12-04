@@ -30,8 +30,8 @@ public sealed class RemoteAccountSelectionTests
     {
         // A machine reading two Claude folders shows both as local cards; neither may come
         // back from the read-back as a "remote" card beside its own local one.
-        var local = LocalWork.WithProviderLabels("claude", ["webcoda", "personal"]);
-        var response = Response(Provider("claude", Account("webcoda"), Account("personal"), Account("laptop")));
+        var local = LocalWork.WithProviderLabels("claude", ["office", "personal"]);
+        var response = Response(Provider("claude", Account("office"), Account("personal"), Account("laptop")));
 
         var only = Assert.Single(RemoteAccountSelection.Select(response, local));
 
@@ -43,7 +43,7 @@ public sealed class RemoteAccountSelectionTests
     {
         // The folder labels replace the machine label for Claude, so another machine's
         // Claude account that happens to use it ("work" here) is shown, not hidden.
-        var local = LocalWork.WithProviderLabels("claude", ["webcoda", "personal"]);
+        var local = LocalWork.WithProviderLabels("claude", ["office", "personal"]);
         var response = Response(Provider("claude", Account("work"), Account("personal")));
 
         var only = Assert.Single(RemoteAccountSelection.Select(response, local));
