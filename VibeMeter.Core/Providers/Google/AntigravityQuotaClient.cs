@@ -7,11 +7,8 @@ namespace VibeMeter.Providers.Google;
 
 internal static class AntigravityQuotaClient
 {
-    private static readonly HttpClient Client = new(new HttpClientHandler
-    {
-        AllowAutoRedirect = false,
-        UseProxy = false,
-    });
+    private static readonly HttpClient Client = new(
+        VibeMeter.Core.SharedHttp.CreateHandler(allowAutoRedirect: false, useProxy: false), disposeHandler: true);
 
     private static readonly SemaphoreSlim CliGate = new(1, 1);
 

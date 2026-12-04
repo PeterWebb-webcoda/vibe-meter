@@ -51,6 +51,9 @@ internal sealed record ClaudeApiResult(
     string? Detail,
     TimeSpan? RetryAfter = null)
 {
+    /// <summary>The request never got an answer: a timeout or a transport error. Worth one retry.</summary>
+    public bool IsTransportFailure { get; init; }
+
     public static ClaudeApiResult Succeeded(ClaudeUsageData data) => new(ClaudeApiOutcome.Success, data, null);
     public static ClaudeApiResult Rejected(string detail) => new(ClaudeApiOutcome.CredentialRejected, null, detail);
     public static ClaudeApiResult Failed(string detail) => new(ClaudeApiOutcome.Failed, null, detail);
@@ -137,11 +140,21 @@ internal sealed class ClaudeApiClient : IDisposable
     /// </summary>
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// One client for the process, on the recycling transport (see <see cref="VibeMeter.Core.SharedHttp"/>).
+    /// A client per call, as this used to be, paid a fresh TCP and TLS setup on every poll
+    /// and could not bound that setup apart from the request. Since 20/11/2026 the tray has
+    /// logged timeouts like "did not respond within 5s" up to a few hundred times a day while
+    /// the same request from outside the app answered in under a second; the cause was not
+    /// pinned down, so this bounds the connect step, recycles connections, and retries once.
+    /// </summary>
+    private static readonly HttpClient SharedClient = VibeMeter.Core.SharedHttp.CreateClient(RequestTimeout);
+
     private readonly HttpClient _httpClient;
     private readonly bool _ownsClient;
 
-    /// <summary>Production constructor.</summary>
-    public ClaudeApiClient() : this(new HttpClient { Timeout = RequestTimeout }, ownsClient: true) { }
+    /// <summary>Production constructor. Shares the process-wide client, which it does not own.</summary>
+    public ClaudeApiClient() : this(SharedClient, ownsClient: false) { }
 
     /// <summary>Testable constructor: the caller supplies the transport and keeps it.</summary>
     internal ClaudeApiClient(HttpClient httpClient, bool ownsClient = false)
@@ -161,6 +174,18 @@ internal sealed class ClaudeApiClient : IDisposable
             return ClaudeApiResult.Failed("No access token.");
         }
 
+        // One retry, on a new connection, for a timeout or transport error only — never for
+        // an answer, and above all never for a 429, where a second request is what keeps the
+        // edge's rate rule tripped (see the class remarks). The failed attempt's connection
+        // is discarded with it, so the retry does not land on the same dead socket.
+        var first = await GetUsageOnceAsync(token, cancellationToken).ConfigureAwait(false);
+        return first.IsTransportFailure && !cancellationToken.IsCancellationRequested
+            ? await GetUsageOnceAsync(token, cancellationToken).ConfigureAwait(false)
+            : first;
+    }
+
+    private async Task<ClaudeApiResult> GetUsageOnceAsync(string token, CancellationToken cancellationToken)
+    {
         try
         {
             using var request = BuildRequest(token, UsageUrl);
@@ -207,7 +232,7 @@ internal sealed class ClaudeApiClient : IDisposable
             // The exception's own text is never surfaced. An HttpRequestException can quote
             // the request it failed on, and that request carries the bearer token; a
             // JsonException can quote the body. A fixed description says enough.
-            return ClaudeApiResult.Failed(Describe(ex));
+            return ClaudeApiResult.Failed(Describe(ex)) with { IsTransportFailure = VibeMeter.Core.SharedHttp.IsTransient(ex) };
         }
     }
 

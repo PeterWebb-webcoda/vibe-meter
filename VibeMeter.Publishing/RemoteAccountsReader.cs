@@ -80,7 +80,7 @@ public sealed class RemoteAccountsReader : IRemoteAccountsReader, IDisposable
     public RemoteAccountsReader(Uri apiBaseUrl, IAccessTokenProvider tokens, HttpMessageHandler? handler = null)
     {
         _tokens = tokens;
-        _httpClient = (handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: true));
+        _httpClient = new HttpClient(handler ?? VibeMeter.Core.SharedHttp.CreateHandler(), disposeHandler: true);
         _httpClient.BaseAddress = apiBaseUrl;
 
         // The publisher's per-attempt timeout, so the read can never hold a cycle

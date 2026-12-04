@@ -20,7 +20,7 @@ public sealed class CodexApiClient : IDisposable
     private const int MaxAttempts = 3;
     private static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(1);
 
-    private readonly HttpClient _httpClient = new();
+    private readonly HttpClient _httpClient = new(VibeMeter.Core.SharedHttp.CreateHandler(), disposeHandler: true);
     private readonly CodexAuth _auth;
 
     public CodexApiClient(CodexAuth auth) => _auth = auth;
