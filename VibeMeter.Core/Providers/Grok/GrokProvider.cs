@@ -7,7 +7,11 @@ using VibeMeter.Core;
 
 namespace VibeMeter.Providers.Grok;
 
-/// <summary>Reads the subscription quota for the default Grok Build CLI sign-in.</summary>
+/// <summary>
+/// Reads the plan's usage for the Grok Build CLI on this machine: first from the CLI itself
+/// (<c>grok usage --json</c>), then from the billing endpoint with the CLI's x.ai sign-in,
+/// and failing both, the last good reading.
+/// </summary>
 public sealed class GrokProvider : IUsageProvider
 {
     // Same billing endpoint as T3 Code's Grok usage probe.
@@ -22,16 +26,24 @@ public sealed class GrokProvider : IUsageProvider
 
     private readonly Func<Task<GrokUsage?>> _readUsage;
     private readonly GrokLastReading _lastReading;
+    private readonly Func<Task<GrokCliUsage?>> _readCliUsage;
 
-    public GrokProvider() : this(GrokAuth.ReadAccessTokenAsync, Client, GrokUsageLog.ReadAsync, GrokLastReading.Default) { }
+    public GrokProvider() : this(GrokAuth.ReadAccessTokenAsync, Client, GrokUsageLog.ReadAsync, GrokLastReading.Default,
+        () => GrokCli.ReadUsageAsync()) { }
 
+    /// <param name="readCliUsage">
+    /// The CLI's own usage report. Tests that leave it out get none, so they never start a
+    /// real Grok CLI and still exercise the billing endpoint.
+    /// </param>
     internal GrokProvider(Func<Task<string?>> readAccessToken, HttpClient client,
-        Func<Task<GrokUsage?>> readUsage, GrokLastReading? lastReading = null)
+        Func<Task<GrokUsage?>> readUsage, GrokLastReading? lastReading = null,
+        Func<Task<GrokCliUsage?>>? readCliUsage = null)
     {
         _readAccessToken = readAccessToken;
         _client = client;
         _readUsage = readUsage;
         _lastReading = lastReading ?? new GrokLastReading(path: null);
+        _readCliUsage = readCliUsage ?? (() => Task.FromResult<GrokCliUsage?>(null));
     }
 
     public string Id => "grok";
@@ -43,7 +55,7 @@ public sealed class GrokProvider : IUsageProvider
     /// </summary>
     public async Task<ProviderUsage> FetchAsync()
     {
-        var usage = await FetchCurrentAsync();
+        var usage = await _readCliUsage() is { } cli ? FromCli(cli) : await FetchCurrentAsync();
 
         if (usage is { State: ProviderState.Ok, Gauges.Count: > 0 })
         {
@@ -74,6 +86,36 @@ public sealed class GrokProvider : IUsageProvider
         SourceLabel = "last reading",
         SourceDiagnostic = reason
     };
+
+    /// <summary>
+    /// The CLI's report as a card. It carries a real percentage and reset time on every plan,
+    /// Free included, so no estimate is needed.
+    /// </summary>
+    private ProviderUsage FromCli(GrokCliUsage cli)
+    {
+        var (title, windowSeconds) = cli.Period?.ToLowerInvariant() switch
+        {
+            "weekly" or "week" => ("Weekly", (int?)(7 * 24 * 3600)),
+            "monthly" or "month" => ("Monthly", null),
+            "daily" or "day" => ("Daily", 24 * 3600),
+            _ => (cli.Plan ?? "Usage", (int?)null)
+        };
+
+        var remaining = (int)Math.Round(100 - Math.Clamp(cli.UsedPercent, 0, 100), MidpointRounding.AwayFromZero);
+        var gauge = new UsageGauge("subscription", title, null, remaining, cli.ResetsAt?.LocalDateTime,
+            $"{cli.UsedPercent:0.#}% of the {cli.Plan ?? "plan"} limit used, as Grok Build reports it.",
+            windowSeconds);
+
+        return new ProviderUsage
+        {
+            ProviderId = Id,
+            DisplayName = DisplayName,
+            State = ProviderState.Ok,
+            PlanLabel = cli.Plan,
+            Gauges = [gauge],
+            SourceLabel = "grok usage"
+        };
+    }
 
     private static string FormatObserved(DateTime at) =>
         at.Date == DateTime.Today ? $"{at:h:mm tt}" : $"{at:MMM d, h:mm tt}";

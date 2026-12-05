@@ -170,6 +170,62 @@ public sealed class GrokProviderTests
     }
 
     [Fact]
+    public async Task TheCliReport_IsUsedBeforeTheBillingEndpoint_AndWorksOnTheFreePlan()
+    {
+        // The x.ai token is expired, as it is once Grok Build signs in through cursor.com.
+        using var expired = new HttpClient(new StatusHandler(HttpStatusCode.Unauthorized));
+        var resets = new DateTimeOffset(2026, 12, 29, 3, 18, 58, TimeSpan.Zero);
+
+        var usage = await new GrokProvider(() => Task.FromResult<string?>("test-token"), expired,
+            () => Task.FromResult<GrokUsage?>(null), new GrokLastReading(path: null),
+            () => Task.FromResult<GrokCliUsage?>(new GrokCliUsage("Free", null, 11.5, resets))).FetchAsync();
+
+        Assert.Equal(ProviderState.Ok, usage.State);
+        Assert.Null(usage.ErrorMessage);
+        Assert.Equal("Free", usage.PlanLabel);
+        var gauge = Assert.Single(usage.Gauges);
+        Assert.Equal("Free", gauge.Title);
+        Assert.Equal(89, gauge.PercentRemaining); // 88.5 rounds away from zero
+        Assert.Equal(resets.LocalDateTime, gauge.ResetAt);
+    }
+
+    [Fact]
+    public async Task NoCliReport_FallsBackToTheBillingEndpoint()
+    {
+        using var client = new HttpClient(new BillingHandler(
+            """{"config":{"creditUsagePercent": 40,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-01T00:00:00Z","end":"2026-12-08T00:00:00Z"}}}"""));
+
+        var usage = await new GrokProvider(() => Task.FromResult<string?>("test-token"), client,
+            () => Task.FromResult<GrokUsage?>(null), new GrokLastReading(path: null),
+            () => Task.FromResult<GrokCliUsage?>(null)).FetchAsync();
+
+        Assert.Equal(60, Assert.Single(usage.Gauges).PercentRemaining);
+    }
+
+    [Theory]
+    [InlineData("""{"status":"ok","plan":"Free","period":null,"usedPercent":11.5,"resetsAt":"2026-12-29T03:18:58Z","payAsYouGo":{"mode":"disabled"},"partialFailure":null}""", true)]
+    [InlineData("""{"status":"ok","plan":"SuperGrok","period":"monthly","usedPercent":0,"resetsAt":null}""", true)]
+    [InlineData("""{"status":"error","plan":"Free","usedPercent":11.5}""", false)]
+    [InlineData("""{"status":"ok","plan":"Free","usedPercent":null}""", false)]
+    [InlineData("""Not signed in. Run grok login.""", false)]
+    [InlineData("""[]""", false)]
+    public void TheCliUsageJson_IsReadOnlyWhenItIsAFigure(string json, bool isReading)
+    {
+        var usage = GrokCli.ParseUsage(json);
+
+        Assert.Equal(isReading, usage is not null);
+    }
+
+    [Fact]
+    public void TheCliUsageJson_KeepsPlanPeriodAndReset()
+    {
+        var usage = GrokCli.ParseUsage(
+            """{"status":"ok","plan":"Free","period":null,"usedPercent":11.5,"resetsAt":"2026-12-29T03:18:58Z"}""");
+
+        Assert.Equal(new GrokCliUsage("Free", null, 11.5, new DateTimeOffset(2026, 12, 29, 3, 18, 58, TimeSpan.Zero)), usage);
+    }
+
+    [Fact]
     public async Task ExpiredSignInWithNoEarlierReadingSaysSo()
     {
         using var expired = new HttpClient(new StatusHandler(HttpStatusCode.Unauthorized));
