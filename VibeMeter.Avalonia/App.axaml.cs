@@ -260,7 +260,8 @@ public class App : Application
 
         if (_mainViewModel is null || _settingsService is null) return;
 
-        var settingsViewModel = new SettingsViewModel(_mainViewModel, _settingsService, RestartPublishing);
+        var settingsViewModel = new SettingsViewModel(
+            _mainViewModel, _settingsService, RestartPublishing, StartupLauncher.ForCurrentUser());
         _settingsWindow = new SettingsWindow(settingsViewModel, _mainViewModel)
         {
             Icon = AppIcon,
