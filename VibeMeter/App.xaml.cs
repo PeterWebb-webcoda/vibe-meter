@@ -127,9 +127,36 @@ public partial class App : Application
         // never asks anyone to sign in.
         RestartPublishing();
 
+        RestoreStartupLauncher();
+
         // Initial refresh + show
         _ = _mainViewModel.RefreshAsync();
         _mainWindow.Show();
+    }
+
+    /// <summary>
+    /// Puts the Startup-folder shortcut back when "Launch at startup" is on but nothing in
+    /// the Startup folder launches the app any more, so one removal costs a single manual
+    /// start rather than every logon after it. Logged, because a launcher that keeps
+    /// disappearing means something else is removing it.
+    /// </summary>
+    private void RestoreStartupLauncher()
+    {
+        try
+        {
+            if (_settingsService is null || !_settingsService.Load().LaunchAtStartup) return;
+
+            var launcher = StartupLauncher.ForCurrentUser();
+            if (launcher is not null && launcher.RestoreIfMissing())
+            {
+                ErrorLog.Write("startup", "Launch at startup",
+                    $"The Startup-folder launcher was missing and has been put back: {launcher.ShortcutPath}");
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Write("startup", "Launch at startup", $"Could not restore the Startup-folder launcher: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -212,7 +239,8 @@ public partial class App : Application
 
         if (_mainViewModel == null || _settingsService == null) return;
 
-        var settingsViewModel = new SettingsViewModel(_mainViewModel, _settingsService, RestartPublishing);
+        var settingsViewModel = new SettingsViewModel(
+            _mainViewModel, _settingsService, RestartPublishing, StartupLauncher.ForCurrentUser());
         _settingsWindow = new SettingsWindow(settingsViewModel);
         _settingsWindow.Show();
     }

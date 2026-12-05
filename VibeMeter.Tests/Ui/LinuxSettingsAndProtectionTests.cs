@@ -184,10 +184,8 @@ public sealed class LinuxSettingsAndProtectionTests : IDisposable
         var main = new MainViewModel(new ProviderRegistry(new SettingsGoogleAccountSource(service)), service);
         var settings = new SettingsViewModel(main, service);
 
-        // Never enabled on Windows from a test: there the guarded method writes a real
-        // launcher into the user's own Startup folder, pointing at the test host, and
-        // nothing would clean it up. The defect being covered is Unix-only anyway.
-        if (OperatingSystem.IsWindows()) return;
+        // No launcher is passed, so this is safe on Windows too: the real Startup folder is
+        // reachable only through StartupLauncher.ForCurrentUser, which only the apps call.
 
         var stray = Path.Combine(Directory.GetCurrentDirectory(), "VibeMeter.bat");
 

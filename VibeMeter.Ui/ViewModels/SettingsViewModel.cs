@@ -19,6 +19,7 @@ public partial class SettingsViewModel : ObservableObject
     private readonly MainViewModel _mainViewModel;
     private readonly SettingsService _settingsService;
     private readonly Action? _onSaved;
+    private readonly StartupLauncher? _startupLauncher;
 
     [ObservableProperty] private bool _autoRefreshEnabled;
     [ObservableProperty] private int _refreshIntervalSeconds;
@@ -87,11 +88,22 @@ public partial class SettingsViewModel : ObservableObject
     /// rebuild publishing, so switching the opt-in on or off takes effect
     /// straight away instead of at the next launch.
     /// </param>
-    public SettingsViewModel(MainViewModel mainViewModel, SettingsService settingsService, Action? onSaved = null)
+    /// <param name="startupLauncher">
+    /// The Startup-folder launcher "Launch at startup" adds or removes on save. Null — the
+    /// default — leaves the Startup folder alone: only the apps pass
+    /// <see cref="StartupLauncher.ForCurrentUser"/>, so a test that saves settings can never
+    /// delete the user's real shortcut.
+    /// </param>
+    public SettingsViewModel(
+        MainViewModel mainViewModel,
+        SettingsService settingsService,
+        Action? onSaved = null,
+        StartupLauncher? startupLauncher = null)
     {
         _mainViewModel = mainViewModel;
         _settingsService = settingsService;
         _onSaved = onSaved;
+        _startupLauncher = startupLauncher;
         LoadFromMainViewModel();
     }
 
@@ -301,57 +313,25 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Registers or removes exactly one launcher in the per-user Startup folder.
+    /// Adds or removes the Startup-folder launcher to match the box (see
+    /// <see cref="StartupLauncher"/>). Nothing happens without a launcher: there is no
+    /// Windows Startup folder on other platforms, where launching at login needs an XDG
+    /// autostart entry that is not written yet, and tests are given none.
     /// </summary>
-    /// <remarks>
-    /// <para>The WPF app has no single-instance guard — only the Avalonia host takes one —
-    /// so leaving two launchers behind would put two tray icons up at logon. A hand-made
-    /// <c>VibeMeter.lnk</c> is therefore treated as the launcher when one is present — it is the tidier of the two (a <c>.bat</c> flashes
-    /// a console window at logon) — and no <c>.bat</c> is added alongside it.</para>
-    /// <para>Disabling removes <em>both</em> forms, otherwise the toggle would appear to do
-    /// nothing whenever a shortcut was the active launcher.</para>
-    /// </remarks>
     private void UpdateStartupShortcut()
     {
-        // Windows only, and guarded rather than left to fail. SpecialFolder.Startup returns
-        // "" on Unix, so Path.Combine produced a RELATIVE "VibeMeter.bat": ticking the box
-        // wrote a Windows batch file into whatever directory the app happened to be launched
-        // from, and unticking called File.Delete("VibeMeter.bat") against that same directory,
-        // which would remove an unrelated file of that name. The catch below hid all of it.
-        // Launching at login on Linux needs an XDG autostart entry, which is not written yet.
-        if (!OperatingSystem.IsWindows()) return;
+        if (_startupLauncher is null) return;
 
         try
         {
-            string startupFolder = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
-            string batPath = System.IO.Path.Combine(startupFolder, "VibeMeter.bat");
-            string lnkPath = System.IO.Path.Combine(startupFolder, "VibeMeter.lnk");
-
             if (LaunchAtStartup)
-            {
-                // An existing shortcut already launches us — leave it as the sole launcher.
-                if (System.IO.File.Exists(lnkPath))
-                {
-                    if (System.IO.File.Exists(batPath))
-                        System.IO.File.Delete(batPath);
-                    return;
-                }
-
-                string exePath = Environment.ProcessPath
-                    ?? System.IO.Path.Combine(System.AppContext.BaseDirectory, "VibeMeter.exe");
-                System.IO.File.WriteAllText(batPath, $"@echo off\nstart \"\" \"{exePath}\"");
-            }
+                _startupLauncher.Enable();
             else
-            {
-                if (System.IO.File.Exists(batPath))
-                    System.IO.File.Delete(batPath);
-                if (System.IO.File.Exists(lnkPath))
-                    System.IO.File.Delete(lnkPath);
-            }
+                _startupLauncher.Disable();
         }
-        catch
+        catch (Exception ex)
         {
-            // Silently ignore startup-shortcut errors.
+            ErrorLog.Write("startup", "Launch at startup", $"Could not update the Startup folder: {ex.Message}");
         }
     }
 }
