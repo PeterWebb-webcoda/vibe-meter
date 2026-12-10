@@ -85,6 +85,53 @@ public sealed class ClaudeProvider : IUsageProvider
     /// </summary>
     private readonly ClaudeLiveSourceBackoff _liveBackoff;
 
+    /// <summary>
+    /// How long a live reading is reused before the endpoint is asked again. The hosts poll
+    /// every minute, and polling the usage endpoint that often — alongside Claude Code's own
+    /// calls with the same sign-in — kept its per-address rule tripped: from 2026-12-08 to
+    /// 2026-12-10 nearly every recovery was followed by another hour-long <c>429</c>
+    /// within the hour, so the card spent most of its time on a two-day-old file. A reading
+    /// a few minutes old is still far fresher than any file fallback.
+    /// </summary>
+    internal static readonly TimeSpan DefaultLiveRefreshInterval = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// A held live reading older than this is called out on the card when it is shown in
+    /// place of a fresh one, so a figure from before a 429 is never presented as current.
+    /// </summary>
+    internal static readonly TimeSpan HeldReadingNoticeAge = TimeSpan.FromMinutes(15);
+
+    private readonly TimeSpan _liveRefreshInterval;
+    private readonly Func<DateTimeOffset> _clock;
+
+    /// <summary>
+    /// The last reading the live source produced, kept so that (a) the next few polls reuse
+    /// it rather than asking again, and (b) while the endpoint is paused or failing, the card
+    /// shows the most recent live figures instead of an older file. Tied to the sign-in it
+    /// was fetched with: a different account's token never sees it.
+    /// </summary>
+    private HeldLiveReading? _heldLive;
+
+    /// <summary>A live reading and the sign-in it belongs to.</summary>
+    /// <param name="TokenFingerprint">SHA-256 of the token it was fetched with; never the token.</param>
+    /// <param name="FileAccountKey">The account <c>.claude.json</c> named when it was fetched, if any.</param>
+    private sealed record HeldLiveReading(
+        ClaudeUsageSnapshot Snapshot,
+        DateTimeOffset FetchedAt,
+        string TokenFingerprint,
+        string? FileAccountKey)
+    {
+        /// <summary>
+        /// Same token, or — after Claude Code renews the token — the same account by
+        /// <c>.claude.json</c>. A renewal during a 429 must not throw the reading away.
+        /// </summary>
+        public bool BelongsTo(string? tokenFingerprint, string? fileAccountKey) =>
+            tokenFingerprint is not null
+            && (string.Equals(tokenFingerprint, TokenFingerprint, StringComparison.Ordinal)
+                || (fileAccountKey is not null
+                    && string.Equals(fileAccountKey, FileAccountKey, StringComparison.Ordinal)));
+    }
+
     /// <summary>The account behind the stored token, asked once per token.</summary>
     private readonly ClaudeTokenAccountKey _tokenAccountKey = new();
 
@@ -150,7 +197,9 @@ public sealed class ClaudeProvider : IUsageProvider
         Func<ClaudeApiClient> clientFactory,
         string? accountLabel = null,
         bool isPrimary = true,
-        ClaudeRateLimitGate? rateLimitGate = null)
+        ClaudeRateLimitGate? rateLimitGate = null,
+        TimeSpan? liveRefreshInterval = null,
+        Func<DateTimeOffset>? clock = null)
     {
         if (accountLabel is not null && !VibeMeter.Core.AccountLabel.IsValid(accountLabel))
         {
@@ -162,6 +211,8 @@ public sealed class ClaudeProvider : IUsageProvider
         _auth = auth ?? throw new ArgumentNullException(nameof(auth));
         _clientFactory = clientFactory;
         _liveBackoff = new ClaudeLiveSourceBackoff(rateLimitGate);
+        _liveRefreshInterval = liveRefreshInterval ?? DefaultLiveRefreshInterval;
+        _clock = clock ?? (() => DateTimeOffset.Now);
         AccountLabel = accountLabel;
         InstanceKey = KeyFor(accountLabel, isPrimary);
     }
@@ -247,16 +298,46 @@ public sealed class ClaudeProvider : IUsageProvider
 
         // 3. Ask Anthropic directly. This is the only source whose freshness does not depend
         //    on another program having run recently, so it outranks both files — unless a
-        //    recent failure says to leave it alone for now (see ClaudeLiveSourceBackoff).
-        var live = await TryFetchLiveAsync(_auth, _clientFactory, _liveBackoff, DateTimeOffset.Now);
+        //    recent failure says to leave it alone for now (see ClaudeLiveSourceBackoff), or
+        //    the last live reading is recent enough to reuse (see DefaultLiveRefreshInterval).
+        var pollAt = _clock();
+        var fileAccountKey = DeriveAccountKey(account);
+        var credentialNow = await _auth.GetCredentialAsync();
+        var tokenFingerprint = credentialNow is { HasToken: true }
+            ? ClaudeTokenAccountKey.Fingerprint(credentialNow.AccessToken!)
+            : null;
+
+        var held = _heldLive;
+        if (held is not null && !held.BelongsTo(tokenFingerprint, fileAccountKey))
+        {
+            // Signed out, or another account: the held figures describe someone else now.
+            _heldLive = held = null;
+        }
+
+        LiveUsageAttempt live;
+        bool fetchedNow;
+        if (held is not null && pollAt - held.FetchedAt < _liveRefreshInterval)
+        {
+            live = new LiveUsageAttempt(held.Snapshot, credentialNow, null);
+            fetchedNow = false;
+        }
+        else
+        {
+            live = await TryFetchLiveAsync(_auth, _clientFactory, _liveBackoff, pollAt);
+            fetchedNow = live.Snapshot is not null;
+            if (fetchedNow && tokenFingerprint is not null)
+            {
+                _heldLive = held = new HeldLiveReading(live.Snapshot!, pollAt, tokenFingerprint, fileAccountKey);
+            }
+        }
 
         // The account the token belongs to, so the key published below names the same account
         // the live figures describe. .claude.json is the fallback: it is shared by every
         // Claude Code process on the machine and can name a different account for a while.
         var accountKey =
             await _tokenAccountKey.ResolveAsync(
-                live.Credential, live.Snapshot is not null, _clientFactory, DateTimeOffset.Now)
-            ?? DeriveAccountKey(account);
+                live.Credential, fetchedNow, _clientFactory, pollAt)
+            ?? fileAccountKey;
         if (accountKey is not null)
         {
             _lastAccountKey = accountKey;
@@ -270,6 +351,28 @@ public sealed class ClaudeProvider : IUsageProvider
         //    For a named folder the machine-wide desktop history counts only when it was taken
         //    under this folder's own organisation (ClaudeConfigFolder explains why).
         var snapshot = await ClaudeUsageSources.ReadBestAsync(live.Snapshot, Folder, account?.OrganizationUuid);
+
+        // The live source gave nothing this poll (paused after a 429, timed out, ...). The
+        // last live reading is still the best figure there is unless a file has been written
+        // since — say by a /usage in Claude Code — in which case the file is newer and wins.
+        string? heldNote = null;
+        if (live.Snapshot is null && held is not null
+            && (snapshot is null || held.Snapshot.ObservedAt > snapshot.ObservedAt))
+        {
+            // Labelled as held, so the tooltip and any log line about its age say what it is.
+            var heldSnapshot = held.Snapshot with
+            {
+                SourceLabel = $"{ClaudeUsageSources.LiveSourceLabel} (last live reading)",
+            };
+            snapshot = ClaudeUsageSources.Merge(snapshot is null ? [heldSnapshot] : [heldSnapshot, snapshot]);
+            if (pollAt - held.FetchedAt >= HeldReadingNoticeAge)
+            {
+                heldNote = $"Showing the live reading from {held.FetchedAt.ToLocalTime():h:mm tt}" +
+                           (_liveBackoff.PausedUntil is { } resume && resume > pollAt
+                               ? $" — Anthropic's usage endpoint is rate-limiting this PC; next try {resume.ToLocalTime():h:mm tt}."
+                               : " — Anthropic's usage endpoint did not answer this time.");
+            }
+        }
         if (snapshot is null)
         {
             // A lapsed sign-in with nothing on disk is a specific, fixable state, so say so
@@ -355,6 +458,10 @@ public sealed class ClaudeProvider : IUsageProvider
             // left them looking at day-old figures is exactly what they need told, because
             // renewing it would have prevented this.
             if (live.Note is not null) errorMessage += $" {live.Note}";
+        }
+        else if (heldNote is not null)
+        {
+            errorMessage = live.Note is null ? heldNote : $"{heldNote} {live.Note}";
         }
 
         return new ProviderUsage
