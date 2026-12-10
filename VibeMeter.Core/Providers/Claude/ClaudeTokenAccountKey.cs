@@ -81,6 +81,6 @@ internal sealed class ClaudeTokenAccountKey
         return _accountKey;
     }
 
-    private static string Fingerprint(string token) =>
+    internal static string Fingerprint(string token) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 }
