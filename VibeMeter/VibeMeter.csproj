@@ -11,7 +11,7 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>VibeMeter</RootNamespace>
     <AssemblyName>VibeMeter</AssemblyName>
-    <Version>0.5.8</Version>
+    <Version>0.5.9</Version>
     <Company>WebCoda</Company>
     <Product>VibeMeter</Product>
     <ApplicationIcon>icon.ico</ApplicationIcon>
