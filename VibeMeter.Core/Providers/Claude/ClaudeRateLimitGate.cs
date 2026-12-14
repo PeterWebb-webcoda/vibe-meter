@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Text.Json;
 
 namespace VibeMeter.Providers.Claude;
 
@@ -28,7 +30,64 @@ namespace VibeMeter.Providers.Claude;
 internal sealed class ClaudeRateLimitGate
 {
     /// <summary>The process-wide gate every production provider uses.</summary>
-    public static ClaudeRateLimitGate Shared { get; } = new();
+    public static ClaudeRateLimitGate Shared { get; } = new(DefaultPath);
+
+    /// <summary>
+    /// Where a 429 pause is saved, so a restart keeps honouring it. Without this, every relaunch
+    /// asked the endpoint again at once. On 14/12/2026, four restarts inside an hour each sent a
+    /// request into an active pause, and the server answered each with a fresh hour.
+    /// </summary>
+    internal static string DefaultPath { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeMeter", "claude-rate-limit.json");
+
+    private sealed record SavedPause(DateTimeOffset Until, string Reason);
+
+    private readonly string? _path;
+
+    /// <param name="path">The file to save a pause in, or null to keep it in memory only.</param>
+    public ClaudeRateLimitGate(string? path = null)
+    {
+        _path = path;
+        if (path is null) return;
+
+        try
+        {
+            if (File.Exists(path)
+                && JsonSerializer.Deserialize<SavedPause>(File.ReadAllText(path)) is { } saved
+                && saved.Until > DateTimeOffset.Now
+                && saved.Until <= DateTimeOffset.Now + ClaudeLiveSourceBackoff.MaximumRateLimitPause)
+            {
+                _pausedUntil = saved.Until;
+                _reason = saved.Reason;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+        {
+            // No saved pause is the old behaviour: one request to find out.
+        }
+    }
+
+    private void SaveLocked()
+    {
+        if (_path is null) return;
+
+        try
+        {
+            if (_pausedUntil is { } until && _reason is { } reason)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+                File.WriteAllText(_path, JsonSerializer.Serialize(new SavedPause(until, reason)));
+            }
+            else if (File.Exists(_path))
+            {
+                File.Delete(_path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Still honoured in memory for this process.
+        }
+    }
 
     private readonly object _lock = new();
     private DateTimeOffset? _pausedUntil;
@@ -74,6 +133,7 @@ internal sealed class ClaudeRateLimitGate
             if (_pausedUntil is { } existing && existing > until) return;
             _pausedUntil = until;
             _reason = reason;
+            SaveLocked();
         }
     }
 
@@ -86,8 +146,10 @@ internal sealed class ClaudeRateLimitGate
         lock (_lock)
         {
             if (_version != version) return;
+            if (_pausedUntil is null) return;
             _pausedUntil = null;
             _reason = null;
+            SaveLocked();
         }
     }
 
@@ -96,8 +158,10 @@ internal sealed class ClaudeRateLimitGate
     {
         lock (_lock)
         {
+            if (_pausedUntil is null) return;
             _pausedUntil = null;
             _reason = null;
+            SaveLocked();
         }
     }
 }
