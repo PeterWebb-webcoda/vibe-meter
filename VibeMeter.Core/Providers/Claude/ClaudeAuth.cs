@@ -72,7 +72,9 @@ public sealed class ClaudeAuth
     /// Reads the signed-in account / plan metadata, or null when not signed in or
     /// the file cannot be parsed.
     /// </summary>
-    public async Task<ClaudeOAuthAccount?> GetAccountAsync()
+    public async Task<ClaudeOAuthAccount?> GetAccountAsync() => (await GetSettingsAsync())?.OauthAccount;
+
+    internal async Task<ClaudeSettingsFile?> GetSettingsAsync()
     {
         var path = Folder.SettingsFilePath;
         if (!File.Exists(path)) return null;
@@ -81,7 +83,7 @@ public sealed class ClaudeAuth
         {
             await using var stream = File.OpenRead(path);
             var settings = await JsonSerializer.DeserializeAsync<ClaudeSettingsFile>(stream);
-            return settings?.OauthAccount;
+            return settings;
         }
         catch
         {

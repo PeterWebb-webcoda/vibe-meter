@@ -35,9 +35,6 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
     private const string PersonalOrg = "00000000-0000-4000-8000-00000000b0b0";
     private const string PersonalAccount = "00000000-0000-4000-8000-00000000b1b1";
 
-    private static readonly string FixtureDirectory =
-        Path.Combine(AppContext.BaseDirectory, "Providers", "Claude", "Fixtures");
-
     private readonly string _scratch = Path.Combine(
         Path.GetTempPath(), "vibemeter-tests", Guid.NewGuid().ToString("N"));
 
@@ -126,8 +123,8 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         var personalDir = Folder("personal");
         WriteAccount(workDir, WorkOrg, WorkAccount);
         WriteAccount(personalDir, PersonalOrg, PersonalAccount);
-        CopyCliCache(workDir);
-        CopyCliCache(personalDir);
+        ClaudeTestCache.Write(workDir);
+        ClaudeTestCache.Write(personalDir);
         WriteTranscript(workDir, "msg_work", inputTokens: 1_000, outputTokens: 100);
         WriteTranscript(personalDir, "msg_personal", inputTokens: 5_000, outputTokens: 500);
 
@@ -235,7 +232,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         foreach (var dir in new[] { workDir, personalDir })
         {
             WriteCredentials(dir);
-            CopyCliCache(dir);
+            ClaudeTestCache.Write(dir);
         }
 
         var gate = new ClaudeRateLimitGate();
@@ -266,7 +263,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
         foreach (var dir in new[] { brokenDir, workingDir })
         {
             WriteCredentials(dir);
-            CopyCliCache(dir);
+            ClaudeTestCache.Write(dir);
         }
 
         var gate = new ClaudeRateLimitGate();
@@ -333,7 +330,7 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
     {
         var dir = Folder("work");
         WriteAccount(dir, WorkOrg, WorkAccount);
-        CopyCliCache(dir);
+        ClaudeTestCache.Write(dir);
         var provider = Provider(dir, "work", isPrimary: true);
 
         var signedIn = await provider.FetchAsync();
@@ -405,9 +402,6 @@ public sealed class ClaudeMultiAccountProviderTests : IDisposable
             }
             """);
     }
-
-    private static void CopyCliCache(string dir) =>
-        File.Copy(Path.Combine(FixtureDirectory, "linux-usage_cache.json"), Path.Combine(dir, "usage_cache.json"));
 
     /// <summary>One assistant transcript line, an hour old, in its own project folder.</summary>
     private static void WriteTranscript(string dir, string messageId, long inputTokens, long outputTokens)

@@ -46,9 +46,9 @@ public class ClaudeUsageWindow
     public string? ResetsAt { get; set; }
 
     [JsonIgnore]
-    public int UsedPercent => Utilization.HasValue
+    public int? UsedPercent => Utilization.HasValue
         ? Math.Max(0, Math.Min(100, (int)Math.Round(Utilization.Value)))
-        : 0;
+        : null;
 
     [JsonIgnore]
     public DateTime? ResetAt => ClaudeJson.ParseIso(ResetsAt);
@@ -155,6 +155,9 @@ public class ClaudePlanUsageValues
 
 public class ClaudeSettingsFile
 {
+    [JsonPropertyName("cachedUsageUtilization")]
+    public System.Text.Json.JsonElement CachedUsage { get; set; }
+
     [JsonPropertyName("oauthAccount")]
     public ClaudeOAuthAccount? OauthAccount { get; set; }
 }

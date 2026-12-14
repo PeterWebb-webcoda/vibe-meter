@@ -29,9 +29,7 @@ internal enum ClaudeUsageSource
     LiveApi = 0,
 
     /// <summary>
-    /// The Claude Code CLI's <c>usage_cache.json</c>. Preferred over every file source: it
-    /// is the only one carrying exact percentages, verbatim reset timestamps and
-    /// model-scoped weekly limits.
+    /// Exact local responses from Claude Code or Desktop, including model-scoped limits.
     /// </summary>
     CliCache = 1,
 
@@ -112,66 +110,18 @@ internal sealed record ClaudeUsageSnapshot(
         || SevenDayResetAt <= now
         || ScopedLimits.Any(l => l.ResetAt <= now);
 
-    /// <summary>
-    /// The same reading with every window whose reset has passed rolled over: its usage
-    /// reset to zero and, for the weekly windows, its reset moved on by whole weeks.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A reading's percentage only describes the window named by its reset time. Once that
-    /// time has passed the window is gone, and the figure says nothing about the one that
-    /// replaced it — painting it anyway showed a CLI cache from before a weekly reset as
-    /// "82% left, resets Dec 4" on Dec 4 afternoon, against a real 0% used. Zero is the
-    /// floor of what the new window can hold and the only figure the reading supports.
-    /// </para>
-    /// <para>
-    /// The weekly windows reset on a fixed weekly cadence, so the next reset is the old one
-    /// plus whole weeks. The five-hour window starts on first use after it closes, so its
-    /// next reset cannot be known and is dropped.
-    /// </para>
-    /// </remarks>
-    public ClaudeUsageSnapshot RollElapsedWindows(DateTime now)
+    /// <summary>A reset ends the observation. Nothing establishes usage in the next window.</summary>
+    public ClaudeUsageSnapshot WithoutExpiredWindows(DateTime now)
     {
         if (!HasElapsedWindowAt(now)) return this;
-
-        var rolled = this;
-        if (FiveHourResetAt <= now)
-            rolled = rolled with { FiveHourPercentUsed = FiveHourPercentUsed is null ? null : 0, FiveHourResetAt = null };
-
-        if (SevenDayResetAt is { } weekly && weekly <= now)
-            rolled = rolled with
-            {
-                SevenDayPercentUsed = SevenDayPercentUsed is null ? null : 0,
-                SevenDayResetAt = NextWeeklyReset(weekly, now),
-            };
-
-        if (ScopedLimits.Any(l => l.ResetAt <= now))
-            rolled = rolled with
-            {
-                ScopedLimits = ScopedLimits
-                    .Select(l => l.ResetAt is { } reset && reset <= now
-                        ? new ClaudeUsageLimit
-                        {
-                            Kind = l.Kind,
-                            Group = l.Group,
-                            Percent = 0,
-                            Severity = "normal",
-                            ResetsAt = NextWeeklyReset(reset, now).ToUniversalTime().ToString("o"),
-                            Scope = l.Scope,
-                            IsActive = l.IsActive,
-                        }
-                        : l)
-                    .ToList(),
-            };
-
-        return rolled;
-    }
-
-    private static DateTime NextWeeklyReset(DateTime reset, DateTime now)
-    {
-        var week = TimeSpan.FromDays(7);
-        var weeks = Math.Floor((now - reset).Ticks / (double)week.Ticks) + 1;
-        return reset + TimeSpan.FromTicks((long)(week.Ticks * weeks));
+        return this with
+        {
+            FiveHourPercentUsed = FiveHourResetAt <= now ? null : FiveHourPercentUsed,
+            FiveHourResetAt = FiveHourResetAt <= now ? null : FiveHourResetAt,
+            SevenDayPercentUsed = SevenDayResetAt <= now ? null : SevenDayPercentUsed,
+            SevenDayResetAt = SevenDayResetAt <= now ? null : SevenDayResetAt,
+            ScopedLimits = ScopedLimits.Where(l => l.ResetAt is null || l.ResetAt > now).ToList(),
+        };
     }
 }
 
@@ -393,7 +343,7 @@ internal static class ClaudeUsageSources
     /// </summary>
     private static List<ClaudeUsageLimit> ScopedLimitsOf(ClaudeUsageData data) =>
         data.Limits?
-            .Where(l => l.Kind == "weekly_scoped" && !string.IsNullOrWhiteSpace(l.Scope?.Model?.DisplayName))
+            .Where(l => l is { Kind: "weekly_scoped", Percent: not null } && !string.IsNullOrWhiteSpace(l.Scope?.Model?.DisplayName))
             .ToList() ?? new List<ClaudeUsageLimit>();
 
     /// <summary>
@@ -461,6 +411,27 @@ internal static class ClaudeUsageSources
         }
 
         return winner;
+    }
+
+    internal static ClaudeUsageSnapshot? FromSettings(ClaudeSettingsFile? settings)
+    {
+        if (settings?.OauthAccount?.AccountUuid is not { Length: > 0 } user ||
+            settings.CachedUsage.ValueKind != JsonValueKind.Object) return null;
+        var cache = settings.CachedUsage;
+        try
+        {
+            if (!cache.TryGetProperty("accountUuid", out var id) || id.ValueKind != JsonValueKind.String ||
+                !string.Equals(user, id.GetString(), StringComparison.OrdinalIgnoreCase) ||
+                !cache.TryGetProperty("fetchedAtMs", out var time) || time.ValueKind != JsonValueKind.Number ||
+                !time.TryGetInt64(out var ms) || ms <= 0 || ms > DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds() ||
+                !cache.TryGetProperty("utilization", out var data)) return null;
+
+            var snapshot = FromLiveApi(data.Deserialize<ClaudeUsageData>(), DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime);
+            return snapshot is { HasAnyUsage: true }
+                ? snapshot with { Source = ClaudeUsageSource.CliCache, SourceLabel = "Claude Code usage", SourcePath = ".claude.json" }
+                : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     // --- Source 1: the CLI's usage cache -------------------------------------------------

@@ -99,7 +99,7 @@ public sealed class ClaudeProvider : IUsageProvider
     /// A held live reading older than this is called out on the card when it is shown in
     /// place of a fresh one, so a figure from before a 429 is never presented as current.
     /// </summary>
-    internal static readonly TimeSpan HeldReadingNoticeAge = TimeSpan.FromMinutes(15);
+    public static readonly TimeSpan HeldReadingNoticeAge = TimeSpan.FromMinutes(15);
 
     private readonly TimeSpan _liveRefreshInterval;
     private readonly Func<DateTimeOffset> _clock;
@@ -295,10 +295,10 @@ public sealed class ClaudeProvider : IUsageProvider
 
         // 2. Read account / plan metadata (non-secret). Absent for desktop-only users,
         //    which costs us the plan label but nothing else.
-        ClaudeOAuthAccount? account;
+        ClaudeSettingsFile? settings;
         try
         {
-            account = await _auth.GetAccountAsync();
+            settings = await _auth.GetSettingsAsync();
         }
         catch (Exception ex)
         {
@@ -309,6 +309,7 @@ public sealed class ClaudeProvider : IUsageProvider
         //    on another program having run recently, so it outranks both files — unless a
         //    recent failure says to leave it alone for now (see ClaudeLiveSourceBackoff), or
         //    the last live reading is recent enough to reuse (see DefaultLiveRefreshInterval).
+        var account = settings?.OauthAccount;
         var pollAt = _clock();
         var fileAccountKey = DeriveAccountKey(account);
         var credentialNow = await _auth.GetCredentialAsync();
@@ -368,14 +369,18 @@ public sealed class ClaudeProvider : IUsageProvider
             _lastAccountKey = accountKey;
         }
 
-        // 4. Merge with the local surfaces. The live reading wins when there is one;
-        //    otherwise the selection is exactly what it was before this source existed —
-        //    the richest local surface that has any figures, NOT simply the most recently
-        //    written one (see ClaudeUsageSources.Merge for why that distinction is the
-        //    whole bug that selection was rewritten to fix).
-        //    For a named folder the machine-wide desktop history counts only when it was taken
-        //    under this folder's own organisation (ClaudeConfigFolder explains why).
+        // A held response can be older than a Settings refresh even during the reuse interval.
         var snapshot = await ClaudeUsageSources.ReadBestAsync(live.Snapshot, Folder, account?.OrganizationUuid);
+        if (!fetchedNow && fileAccountKey is not null && accountKey == fileAccountKey)
+        {
+            var desktop = await ClaudeDesktopUsage.ReadAsync(
+                System.IO.Path.GetDirectoryName(Folder.DesktopHistoryPath)!, account);
+            foreach (var exact in new[] { ClaudeUsageSources.FromSettings(settings), desktop })
+            {
+                if (exact is not null && (snapshot is null || exact.ObservedAt > snapshot.ObservedAt))
+                    snapshot = exact;
+            }
+        }
 
         // The live source gave nothing this poll (paused after a 429, timed out, ...). The
         // last live reading is still the best figure there is unless a file has been written
@@ -439,12 +444,12 @@ public sealed class ClaudeProvider : IUsageProvider
 
         ClaudeCostDetailsData? costData = _lastCostData;
 
-        // 5. Normalise into gauges. A window whose reset has already passed is rolled over
-        //    first: its old percentage describes a window that no longer exists. Ages and
-        //    observation times are untouched, so the staleness note below still fires.
+        // Only show windows for which we have an observation since the last reset.
         var readAt = DateTime.Now;
         var hadElapsedWindow = snapshot.HasElapsedWindowAt(readAt);
-        snapshot = snapshot.RollElapsedWindows(readAt);
+        snapshot = snapshot.WithoutExpiredWindows(readAt);
+        if (!snapshot.HasAnyUsage)
+            return Error("Usage unavailable after reset. Open Claude Desktop Settings > Usage, then refresh.");
         var gauges = BuildGauges(snapshot, costData, DisplayName);
 
         // The tier from .claude.json stays first: it is the most specific thing available,
@@ -476,13 +481,17 @@ public sealed class ClaudeProvider : IUsageProvider
         {
             errorMessage = $"Figures are {Math.Floor(age.TotalHours)}h old — open Claude to refresh.";
             if (hadElapsedWindow)
-                errorMessage += " Windows that have reset since are shown as unused.";
+                errorMessage += " Expired windows are hidden. Open Claude Desktop Settings > Usage to update them.";
 
             // Only here. A lapsed sign-in that costs the user nothing — because the files
             // are current — is not worth an error on a working card; a lapsed sign-in that
             // left them looking at day-old figures is exactly what they need told, because
             // renewing it would have prevented this.
             if (live.Note is not null) errorMessage += $" {live.Note}";
+        }
+        else if (hadElapsedWindow)
+        {
+            errorMessage = "Expired windows are hidden. Open Claude Desktop Settings > Usage to update them.";
         }
         else if (heldNote is not null)
         {
@@ -746,13 +755,13 @@ public sealed class ClaudeProvider : IUsageProvider
         foreach (var limit in snapshot.ScopedLimits)
         {
             var modelName = limit.Scope?.Model?.DisplayName;
-            if (string.IsNullOrWhiteSpace(modelName)) continue;
+            if (string.IsNullOrWhiteSpace(modelName) || limit.Percent is not { } used) continue;
 
             gauges.Add(new UsageGauge(
                 Id: $"claude-weekly-{modelName.ToLowerInvariant()}",
                 Title: $"Weekly ({modelName})",
                 Subtitle: displayName,
-                PercentRemaining: RemainingFrom(limit.Percent ?? 0),
+                PercentRemaining: RemainingFrom(used),
                 ResetAt: limit.ResetAt,
 
                 // ClaudeUsageSources only files limits with Kind

@@ -176,7 +176,9 @@ public sealed class ClaudeAccountListTests
         var folder = ClaudeConfigFolder.ForDirectory("~/.claude_personal");
 
         Assert.Contains("CLAUDE_CONFIG_DIR", folder.SignInCommand, StringComparison.Ordinal);
-        Assert.Contains(folder.DisplayPath, folder.SignInCommand, StringComparison.Ordinal);
+        // PowerShell needs an absolute path because a quoted tilde is literal.
+        Assert.Contains(OperatingSystem.IsWindows() ? folder.ConfigDir : folder.DisplayPath,
+            folder.SignInCommand, StringComparison.Ordinal);
         Assert.Contains("/login", folder.SignInCommand, StringComparison.Ordinal);
     }
 
