@@ -54,6 +54,16 @@ public sealed class ClaudeRateLimitGatePersistenceTests : IDisposable
     }
 
     [Fact]
+    public void TheSharedGate_ActuallySavesToTheDefaultFile()
+    {
+        // 0.5.12 shipped with the shared gate's path null: a static-initialisation order bug
+        // left every production provider with an in-memory-only pause.
+        Assert.NotNull(ClaudeRateLimitGate.Shared.FilePath);
+        Assert.Equal(ClaudeRateLimitGate.DefaultPath, ClaudeRateLimitGate.Shared.FilePath);
+        Assert.EndsWith(Path.Combine("VibeMeter", "claude-rate-limit.json"), ClaudeRateLimitGate.Shared.FilePath);
+    }
+
+    [Fact]
     public void AGateWithNoFile_KeepsNothingOnDisk()
     {
         new ClaudeRateLimitGate().Pause(DateTimeOffset.Now.AddMinutes(40), "429");

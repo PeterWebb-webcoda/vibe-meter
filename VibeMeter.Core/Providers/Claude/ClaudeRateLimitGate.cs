@@ -37,12 +37,20 @@ internal sealed class ClaudeRateLimitGate
     /// asked the endpoint again at once. On 14/12/2026, four restarts inside an hour each sent a
     /// request into an active pause, and the server answered each with a fresh hour.
     /// </summary>
-    internal static string DefaultPath { get; } = Path.Combine(
+    /// <remarks>
+    /// A computed property, not a stored one: static initialisers run in source order, and
+    /// <see cref="Shared"/> is declared above this. As a stored value it was still null when
+    /// <c>Shared</c> was built, so the shared gate never saved anything (0.5.12).
+    /// </remarks>
+    internal static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeMeter", "claude-rate-limit.json");
 
     private sealed record SavedPause(DateTimeOffset Until, string Reason);
 
     private readonly string? _path;
+
+    /// <summary>The file this gate saves its pause in, or null for none.</summary>
+    internal string? FilePath => _path;
 
     /// <param name="path">The file to save a pause in, or null to keep it in memory only.</param>
     public ClaudeRateLimitGate(string? path = null)
