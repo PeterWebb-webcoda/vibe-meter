@@ -401,6 +401,12 @@ public sealed partial class ProviderViewModel : ObservableObject
 
     private static string DeriveStatusText(ProviderUsage usage) => usage.State switch
     {
+        ProviderState.Ok when usage.ProviderId == ClaudeProvider.ProviderId
+                             && usage.SourceObservedAt is { } read
+                             && DateTimeOffset.Now - read >= TimeSpan.FromMinutes(1)
+            => DateTimeOffset.Now - read >= ClaudeProvider.HeldReadingNoticeAge
+                ? $"Stale · read {read.LocalDateTime:MMM d, h:mm tt}"
+                : $"Read {read.LocalDateTime:t}",
         ProviderState.Ok when usage.ErrorMessage is not null
                              && usage.SourceObservedAt is { } observed
                              && DateTimeOffset.Now - observed > TimeSpan.FromHours(1)

@@ -20,8 +20,6 @@ public sealed class ClaudeHeldLiveReadingTests : IDisposable
     private const string ConfigDirVariable = "CLAUDE_CONFIG_DIR";
     private const string SyntheticToken = "sk-ant-oat01-SYNTHETIC-HELD-READING-TESTS-ONLY-7777777777-DO-NOT-LOG";
 
-    private static readonly string FixtureDirectory =
-        Path.Combine(AppContext.BaseDirectory, "Providers", "Claude", "Fixtures");
 
     private readonly string _scratch = Path.Combine(
         Path.GetTempPath(), "vibemeter-tests", Guid.NewGuid().ToString("N"));
@@ -166,7 +164,7 @@ public sealed class ClaudeHeldLiveReadingTests : IDisposable
     private string WriteCredentialsAndOldCache()
     {
         WriteCredentials(SyntheticToken);
-        File.Copy(Path.Combine(FixtureDirectory, "linux-usage_cache.json"), Path.Combine(_scratch, "usage_cache.json"));
+        ClaudeTestCache.Write(_scratch);
         return _scratch;
     }
 

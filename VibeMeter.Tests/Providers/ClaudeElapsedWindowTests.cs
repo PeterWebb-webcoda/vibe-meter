@@ -36,37 +36,25 @@ public class ClaudeElapsedWindowTests
         Source: ClaudeUsageSource.CliCache);
 
     [Fact]
-    public void Elapsed_windows_are_shown_as_unused_with_the_next_weekly_reset()
+    public void Expired_windows_cannot_establish_a_full_allowance()
     {
         var weeklyReset = new DateTime(2026, 12, 4, 6, 59, 0, DateTimeKind.Local);
         var snapshot = Stale(new DateTime(2026, 11, 27, 18, 49, 0, DateTimeKind.Local), weeklyReset);
 
         Assert.True(snapshot.HasElapsedWindowAt(Now));
-        var rolled = snapshot.RollElapsedWindows(Now);
+        var rolled = snapshot.WithoutExpiredWindows(Now);
 
-        Assert.Equal(0, rolled.FiveHourPercentUsed);
-        Assert.Null(rolled.FiveHourResetAt);
-        Assert.Equal(0, rolled.SevenDayPercentUsed);
-        Assert.Equal(weeklyReset.AddDays(7), rolled.SevenDayResetAt);
-
-        var fable = Assert.Single(rolled.ScopedLimits);
-        Assert.Equal(0, fable.Percent);
-        Assert.Equal(weeklyReset.AddDays(7), fable.ResetAt);
-
-        // Age is untouched, so the card still says the figures are old.
-        Assert.Equal(snapshot.ObservedAt, rolled.ObservedAt);
-
-        var gauges = ClaudeProvider.BuildGauges(rolled, null, "Claude Code");
-        Assert.All(gauges, g => Assert.Equal(100, g.PercentRemaining));
+        Assert.False(rolled.HasAnyUsage);
+        Assert.Empty(ClaudeProvider.BuildGauges(rolled, null, "Claude Code"));
     }
 
     [Fact]
-    public void A_weekly_reset_several_weeks_back_rolls_to_the_next_one_after_now()
+    public void An_expired_week_does_not_hide_a_current_session()
     {
-        var weeklyReset = new DateTime(2026, 11, 13, 6, 59, 0, DateTimeKind.Local);
-        var rolled = Stale(Now.AddHours(2), weeklyReset).RollElapsedWindows(Now);
-
-        Assert.Equal(new DateTime(2026, 12, 11, 6, 59, 0, DateTimeKind.Local), rolled.SevenDayResetAt);
+        var rolled = Stale(Now.AddHours(2), Now.AddDays(-7)).WithoutExpiredWindows(Now);
+        Assert.Null(rolled.SevenDayResetAt);
+        Assert.Null(rolled.SevenDayPercentUsed);
+        Assert.Empty(rolled.ScopedLimits);
         Assert.Equal(35, rolled.FiveHourPercentUsed); // still open: untouched
     }
 
@@ -75,6 +63,6 @@ public class ClaudeElapsedWindowTests
     {
         var snapshot = Stale(Now.AddHours(2), Now.AddDays(3));
         Assert.False(snapshot.HasElapsedWindowAt(Now));
-        Assert.Same(snapshot, snapshot.RollElapsedWindows(Now));
+        Assert.Same(snapshot, snapshot.WithoutExpiredWindows(Now));
     }
 }

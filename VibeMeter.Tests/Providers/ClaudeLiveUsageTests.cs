@@ -397,7 +397,7 @@ public sealed class ClaudeLiveUsageTests : IDisposable
         // End to end through the provider: the reading the hosts log and publish carries
         // both the winning source and, when the live source lost, the reason it lost.
         var dir = WriteCredentials(CredentialsJson());
-        File.Copy(LinuxCliCache, Path.Combine(dir, "usage_cache.json"));
+        ClaudeTestCache.Write(dir);
         using var handler = StubHandler.Serving(status, UsageResponse());
         var provider = new ClaudeProvider(
             new ClaudeAuth(),
@@ -434,7 +434,7 @@ public sealed class ClaudeLiveUsageTests : IDisposable
         // constraint, against a transport that completes OFF that thread, and requires the
         // live reading to come back — on the pump thread, as the dispatcher would deliver it.
         var dir = WriteCredentials(CredentialsJson());
-        File.Copy(LinuxCliCache, Path.Combine(dir, "usage_cache.json"));
+        ClaudeTestCache.Write(dir);
         using var handler = new OffThreadHandler(HttpStatusCode.OK, UsageResponse());
         var provider = new ClaudeProvider(
             new ClaudeAuth(),
@@ -636,13 +636,13 @@ public sealed class ClaudeLiveUsageTests : IDisposable
 
     private static string UsageResponse() => $$"""
         {
-          "five_hour": { "utilization": {{LiveFiveHourUsed}}, "resets_at": "2026-09-18T15:00:00+00:00" },
-          "seven_day": { "utilization": 8, "resets_at": "2026-09-22T00:00:00+00:00" },
+          "five_hour": { "utilization": {{LiveFiveHourUsed}}, "resets_at": "{{DateTimeOffset.UtcNow.AddHours(3):O}}" },
+          "seven_day": { "utilization": 8, "resets_at": "{{DateTimeOffset.UtcNow.AddDays(3):O}}" },
           "limits": [
             {
               "kind": "weekly_scoped",
               "percent": 3,
-              "resets_at": "2026-09-22T00:00:00+00:00",
+              "resets_at": "{{DateTimeOffset.UtcNow.AddDays(3):O}}",
               "scope": { "model": { "id": "opus", "display_name": "Opus" } }
             }
           ]
