@@ -108,6 +108,44 @@ internal static class AntigravityQuotaClient
         return null;
     }
 
+    /// <summary>
+    /// The environment variable that stops <c>agy</c> checking for an update on start-up,
+    /// and the value it accepts. agy logs "Auto-update disabled via environment variable"
+    /// for <c>true</c>. It does NOT accept <c>1</c>: with that value a run still spawned the
+    /// updater (checked against agy 1.5.30 on 14/12/2026).
+    /// </summary>
+    internal const string DisableAutoUpdateVariable = "AGY_CLI_DISABLE_AUTO_UPDATE";
+    internal const string DisableAutoUpdateValue = "true";
+
+    /// <summary>
+    /// How <c>agy usage --json</c> is started: hidden, with its output captured and no input.
+    /// </summary>
+    /// <remarks>
+    /// Auto-update is switched off for this one process. Otherwise, when agy's last update
+    /// check is more than 15 minutes old, it spawns a background update process
+    /// (auto_updater.go). That process starts another agy, which opens a visible console
+    /// that takes the foreground. <c>CreateNoWindow</c> only covers the process started here,
+    /// not those descendants, so the tray stole focus about every 15 minutes. Only this
+    /// child's environment is changed: agy run by the user, and the Antigravity IDE, keep
+    /// updating as normal.
+    /// </remarks>
+    internal static ProcessStartInfo CreateCliStartInfo(string fileName)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = fileName,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+        };
+        startInfo.ArgumentList.Add("usage");
+        startInfo.ArgumentList.Add("--json");
+        startInfo.Environment[DisableAutoUpdateVariable] = DisableAutoUpdateValue;
+        return startInfo;
+    }
+
     private static async Task<GoogleQuotaSummary?> TryReadFromCliAsync()
     {
         await CliGate.WaitAsync();
@@ -117,17 +155,7 @@ internal static class AntigravityQuotaClient
             {
                 try
                 {
-                    var startInfo = new ProcessStartInfo
-                    {
-                        FileName = candidate,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        RedirectStandardInput = true,
-                    };
-                    startInfo.ArgumentList.Add("usage");
-                    startInfo.ArgumentList.Add("--json");
+                    var startInfo = CreateCliStartInfo(candidate);
 
                     using var process = new Process { StartInfo = startInfo };
                     if (!process.Start()) continue;
