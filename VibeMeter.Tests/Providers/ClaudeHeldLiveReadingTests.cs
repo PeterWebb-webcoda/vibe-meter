@@ -115,29 +115,75 @@ public sealed class ClaudeHeldLiveReadingTests : IDisposable
         Assert.Equal(50, limited.Gauges.Single(g => g.Id == "claude-5h").PercentRemaining);
     }
 
+    [Fact]
+    public async Task AfterARestartDuringA429_TheSavedLiveReadingIsShown_NotTheOldFile()
+    {
+        // 14/12/2026: the tray was restarted during a pause, lost its in-memory reading, and
+        // painted a six-day-old CLI cache whose windows had all reset: 100% left everywhere.
+        var dir = WriteCredentialsAndOldCache();
+        var store = new ClaudeLastLiveStore(Path.Combine(_scratch, "claude-last-live-reading.json"));
+
+        using var ok = new ScriptedHandler(_ => Usage(fiveHour: 14));
+        await WithConfigDirAsync(dir, NewProvider(ok, store).FetchAsync);
+        Assert.True(File.Exists(Path.Combine(_scratch, "claude-last-live-reading.json")));
+        Assert.DoesNotContain(SyntheticToken, File.ReadAllText(Path.Combine(_scratch, "claude-last-live-reading.json")), StringComparison.Ordinal);
+
+        // A new process: new provider, same file, and the endpoint is rate-limiting.
+        _now += TimeSpan.FromMinutes(30);
+        using var limited = new ScriptedHandler(_ => RateLimited(3600));
+        var restarted = await WithConfigDirAsync(dir, NewProvider(limited, store).FetchAsync);
+
+        Assert.StartsWith("Anthropic usage API", restarted.SourceLabel);
+        Assert.Equal(86, restarted.Gauges.Single(g => g.Id == "claude-5h").PercentRemaining);
+        Assert.Equal(23, restarted.Gauges.Single(g => g.Id == "claude-weekly").PercentRemaining);
+    }
+
+    [Fact]
+    public async Task ASavedReadingFromAnotherSignIn_IsNotShown()
+    {
+        var dir = WriteCredentialsAndOldCache();
+        var store = new ClaudeLastLiveStore(Path.Combine(_scratch, "claude-last-live-reading.json"));
+        using var ok = new ScriptedHandler(_ => Usage(fiveHour: 14));
+        await WithConfigDirAsync(dir, NewProvider(ok, store).FetchAsync);
+
+        // Signed in as someone else: different token, no .claude.json account to match.
+        WriteCredentials(SyntheticToken.Replace("7777777777", "8888888888"));
+        _now += TimeSpan.FromMinutes(30);
+        using var limited = new ScriptedHandler(_ => RateLimited(3600));
+        var other = await WithConfigDirAsync(dir, NewProvider(limited, store).FetchAsync);
+
+        Assert.Equal("Claude Code CLI cache", other.SourceLabel);
+    }
+
     // ------------------------------------------------------------------------- helpers
 
-    private ClaudeProvider NewProvider(HttpMessageHandler handler) => new(
+    private ClaudeProvider NewProvider(HttpMessageHandler handler, ClaudeLastLiveStore? store = null) => new(
         new ClaudeAuth(),
         () => new ClaudeApiClient(new HttpClient(handler, disposeHandler: false)),
-        clock: () => _now);
+        clock: () => _now,
+        lastLiveStore: store);
 
     private string WriteCredentialsAndOldCache()
+    {
+        WriteCredentials(SyntheticToken);
+        File.Copy(Path.Combine(FixtureDirectory, "linux-usage_cache.json"), Path.Combine(_scratch, "usage_cache.json"));
+        return _scratch;
+    }
+
+    private void WriteCredentials(string token)
     {
         Directory.CreateDirectory(_scratch);
         var expiry = DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeMilliseconds();
         File.WriteAllText(Path.Combine(_scratch, ".credentials.json"), $$"""
             {
               "claudeAiOauth": {
-                "accessToken": "{{SyntheticToken}}",
+                "accessToken": "{{token}}",
                 "expiresAt": {{expiry}},
                 "subscriptionType": "team",
                 "rateLimitTier": "default_claude_max_5x"
               }
             }
             """);
-        File.Copy(Path.Combine(FixtureDirectory, "linux-usage_cache.json"), Path.Combine(_scratch, "usage_cache.json"));
-        return _scratch;
     }
 
     private static HttpResponseMessage Usage(int fiveHour) => new(HttpStatusCode.OK)
