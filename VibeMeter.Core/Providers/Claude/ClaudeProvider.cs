@@ -112,6 +112,10 @@ public sealed class ClaudeProvider : IUsageProvider
     /// </summary>
     private HeldLiveReading? _heldLive;
 
+    /// <summary>Where the held reading is saved, so it survives a restart.</summary>
+    private readonly ClaudeLastLiveStore _lastLiveStore;
+    private bool _heldLiveLoaded;
+
     /// <summary>A live reading and the sign-in it belongs to.</summary>
     /// <param name="TokenFingerprint">SHA-256 of the token it was fetched with; never the token.</param>
     /// <param name="FileAccountKey">The account <c>.claude.json</c> named when it was fetched, if any.</param>
@@ -161,7 +165,9 @@ public sealed class ClaudeProvider : IUsageProvider
     internal const int SevenDayWindowSeconds = 7 * 24 * 60 * 60; // 604 800
 
     /// <summary>Production constructor: the default folder, no label of its own.</summary>
-    public ClaudeProvider() : this(new ClaudeAuth()) { }
+    public ClaudeProvider()
+        : this(new ClaudeAuth(), () => new ClaudeApiClient(), accountLabel: null, isPrimary: true, ClaudeRateLimitGate.Shared,
+            lastLiveStore: new ClaudeLastLiveStore(ClaudeLastLiveStore.DefaultPathFor(ProviderId))) { }
 
     /// <summary>Testable constructor: the given sign-in, primary, no label of its own.</summary>
     public ClaudeProvider(ClaudeAuth auth)
@@ -184,7 +190,8 @@ public sealed class ClaudeProvider : IUsageProvider
     /// The label is invalid, or a non-primary instance has none.
     /// </exception>
     public ClaudeProvider(ClaudeConfigFolder folder, string? accountLabel = null, bool isPrimary = true)
-        : this(new ClaudeAuth(folder), () => new ClaudeApiClient(), accountLabel, isPrimary, ClaudeRateLimitGate.Shared) { }
+        : this(new ClaudeAuth(folder), () => new ClaudeApiClient(), accountLabel, isPrimary, ClaudeRateLimitGate.Shared,
+            lastLiveStore: new ClaudeLastLiveStore(ClaudeLastLiveStore.DefaultPathFor(KeyFor(accountLabel, isPrimary)))) { }
 
     /// <summary>Testable constructor, with the transport supplied.</summary>
     /// <param name="rateLimitGate">
@@ -199,7 +206,8 @@ public sealed class ClaudeProvider : IUsageProvider
         bool isPrimary = true,
         ClaudeRateLimitGate? rateLimitGate = null,
         TimeSpan? liveRefreshInterval = null,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        ClaudeLastLiveStore? lastLiveStore = null)
     {
         if (accountLabel is not null && !VibeMeter.Core.AccountLabel.IsValid(accountLabel))
         {
@@ -213,6 +221,7 @@ public sealed class ClaudeProvider : IUsageProvider
         _liveBackoff = new ClaudeLiveSourceBackoff(rateLimitGate);
         _liveRefreshInterval = liveRefreshInterval ?? DefaultLiveRefreshInterval;
         _clock = clock ?? (() => DateTimeOffset.Now);
+        _lastLiveStore = lastLiveStore ?? new ClaudeLastLiveStore(path: null);
         AccountLabel = accountLabel;
         InstanceKey = KeyFor(accountLabel, isPrimary);
     }
@@ -307,6 +316,18 @@ public sealed class ClaudeProvider : IUsageProvider
             ? ClaudeTokenAccountKey.Fingerprint(credentialNow.AccessToken!)
             : null;
 
+        if (!_heldLiveLoaded)
+        {
+            // Once per process: pick up the reading the last run saved, so a restart during
+            // a 429 pause shows it rather than an old CLI cache.
+            _heldLiveLoaded = true;
+            if (_heldLive is null && _lastLiveStore.Load() is { } saved
+                && ClaudeUsageSources.FromLiveApi(saved.Data, saved.FetchedAt.LocalDateTime) is { } savedSnapshot)
+            {
+                _heldLive = new HeldLiveReading(savedSnapshot, saved.FetchedAt, saved.TokenFingerprint, saved.FileAccountKey);
+            }
+        }
+
         var held = _heldLive;
         if (held is not null && !held.BelongsTo(tokenFingerprint, fileAccountKey))
         {
@@ -328,6 +349,10 @@ public sealed class ClaudeProvider : IUsageProvider
             if (fetchedNow && tokenFingerprint is not null)
             {
                 _heldLive = held = new HeldLiveReading(live.Snapshot!, pollAt, tokenFingerprint, fileAccountKey);
+                if (live.Data is not null)
+                {
+                    _lastLiveStore.Save(new ClaudeSavedLiveReading(pollAt, tokenFingerprint, fileAccountKey, live.Data));
+                }
             }
         }
 
@@ -533,11 +558,13 @@ public sealed class ClaudeProvider : IUsageProvider
     /// repeats on every cycle is a fault worth finding even when nothing is asked of the user.
     /// It never contains the token, a header or a response body.
     /// </param>
+    /// <param name="Data">The endpoint's payload behind <paramref name="Snapshot"/>, kept so it can be saved.</param>
     internal readonly record struct LiveUsageAttempt(
         ClaudeUsageSnapshot? Snapshot,
         ClaudeCredential? Credential,
         string? Note,
-        string? Diagnostic = null);
+        string? Diagnostic = null,
+        ClaudeUsageData? Data = null);
 
     /// <summary>The log-facing explanation of a live attempt that produced no reading.</summary>
     private static string LiveNotUsed(string? reason) =>
@@ -613,7 +640,7 @@ public sealed class ClaudeProvider : IUsageProvider
                 backoff.RecordSuccess(attempt);
                 return new LiveUsageAttempt(
                     // Observed now, because we asked now. That is the whole point of this source.
-                    ClaudeUsageSources.FromLiveApi(result.Data, DateTime.Now), credential, null);
+                    ClaudeUsageSources.FromLiveApi(result.Data, DateTime.Now), credential, null, Data: result.Data);
 
             case ClaudeApiOutcome.RateLimited:
                 // Transient as far as the user is concerned — nothing to do, the files are
